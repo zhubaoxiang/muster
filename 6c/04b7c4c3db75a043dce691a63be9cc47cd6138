@@ -1,0 +1,18 @@
+internal/engine/engine_test.go
+  h_1c2395c8f9a92f 1-113
+internal/engine/webprobe.go
+  h_1c2395c8f9a92f 10,259-261,263-273,276
+internal/store/store_test.go
+  h_1c2395c8f9a92f 1-155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6c04b7c4c3db75a043dce691a63be9cc47cd6138",
+  "prompts": {},
+  "humans": {
+    "h_1c2395c8f9a92f": {
+      "author": "zhubaoxiang2 <zhubaoxiang2@intra.nsfocus.com>"
+    }
+  }
+}
