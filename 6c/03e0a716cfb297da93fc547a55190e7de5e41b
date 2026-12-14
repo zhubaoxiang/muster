@@ -1,0 +1,14 @@
+frontend/src/env.d.ts
+  h_1c2395c8f9a92f 1-7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6c03e0a716cfb297da93fc547a55190e7de5e41b",
+  "prompts": {},
+  "humans": {
+    "h_1c2395c8f9a92f": {
+      "author": "zhubaoxiang2 <zhubaoxiang2@intra.nsfocus.com>"
+    }
+  }
+}
