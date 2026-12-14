@@ -78,6 +78,7 @@ export namespace model {
 	    whitelist: string;
 	    allowPublic: boolean;
 	    maxRate: number;
+	    theme: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -88,6 +89,7 @@ export namespace model {
 	        this.whitelist = source["whitelist"];
 	        this.allowPublic = source["allowPublic"];
 	        this.maxRate = source["maxRate"];
+	        this.theme = source["theme"];
 	    }
 	}
 

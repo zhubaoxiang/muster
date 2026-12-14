@@ -37,6 +37,27 @@ func (a *App) startup(ctx context.Context) {
 		return
 	}
 	a.store = st
+	// 按已保存的主题初始化原生窗口标题栏（老库默认 light）
+	if s, err := st.GetSettings(); err == nil {
+		applyNativeTheme(ctx, s.Theme)
+	}
+}
+
+// applyNativeTheme 切换系统标题栏明暗主题（仅影响原生窗口边框/标题栏，不影响 WebView 内容）
+func applyNativeTheme(ctx context.Context, theme string) {
+	if theme == "dark" {
+		runtime.WindowSetDarkTheme(ctx)
+	} else {
+		runtime.WindowSetLightTheme(ctx)
+	}
+}
+
+// SetTheme 供前端切换主题时同步原生窗口标题栏；主题本身由前端写进 Settings 持久化
+func (a *App) SetTheme(theme string) {
+	if a.ctx == nil {
+		return
+	}
+	applyNativeTheme(a.ctx, theme)
 }
 
 func (a *App) shutdown(ctx context.Context) {

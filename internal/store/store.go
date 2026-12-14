@@ -183,14 +183,23 @@ func (s *Store) GetSettings() (model.Settings, error) {
 	var raw string
 	if err := row.Scan(&raw); err != nil {
 		if err == sql.ErrNoRows {
-			return model.Settings{MaxRate: 200}, nil // 默认值
+			return defaultSettings(), nil // 默认值
 		}
 		return out, err
 	}
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		return model.Settings{MaxRate: 200}, nil
+		return defaultSettings(), nil
+	}
+	// 兼容老库：theme 缺失时补默认 light
+	if out.Theme != "dark" && out.Theme != "light" {
+		out.Theme = "light"
 	}
 	return out, nil
+}
+
+// defaultSettings 新装/老库缺字段时的默认值
+func defaultSettings() model.Settings {
+	return model.Settings{MaxRate: 200, Theme: "light"}
 }
 
 func (s *Store) SaveSettings(v model.Settings) error {

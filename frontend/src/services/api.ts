@@ -1,4 +1,4 @@
-import type { Asset, Progress, ScanRequest, Settings } from '../types'
+import type { Asset, Progress, ScanRequest, Settings, Theme } from '../types'
 
 // Go 侧 Wails 绑定接口（wails build/dev 时由 wailsjs 自动生成）
 type GoApp = {
@@ -7,6 +7,7 @@ type GoApp = {
   GetAssets(limit: number): Promise<Asset[]>
   GetSettings(): Promise<Settings>
   SaveSettings(s: Settings): Promise<void>
+  SetTheme(theme: Theme): Promise<void>
 }
 
 declare global {
@@ -70,9 +71,10 @@ const mockApp: GoApp = {
     return mockAssets.slice(0, limit)
   },
   async GetSettings(): Promise<Settings> {
-    return { whitelist: '', allowPublic: false, maxRate: 200 }
+    return { whitelist: '', allowPublic: false, maxRate: 200, theme: 'light' }
   },
-  async SaveSettings(s: Settings): Promise<void> {}
+  async SaveSettings(s: Settings): Promise<void> {},
+  async SetTheme(theme: Theme): Promise<void> {}
 }
 
 let mockAssets: Asset[] = []
@@ -106,6 +108,10 @@ export const api: GoApp = {
   SaveSettings(s) {
     const a = nativeApp()
     return a ? a.SaveSettings(s) : mockApp.SaveSettings(s)
+  },
+  SetTheme(theme) {
+    const a = nativeApp()
+    return a ? a.SetTheme(theme) : mockApp.SetTheme(theme)
   }
 }
 

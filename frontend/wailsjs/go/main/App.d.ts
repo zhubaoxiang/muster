@@ -8,6 +8,8 @@ export function GetSettings():Promise<model.Settings>;
 
 export function SaveSettings(arg1:model.Settings):Promise<void>;
 
+export function SetTheme(arg1:string):Promise<void>;
+
 export function StartScan(arg1:model.ScanRequest):Promise<string>;
 
 export function StopScan():Promise<void>;

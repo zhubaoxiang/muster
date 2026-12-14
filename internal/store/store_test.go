@@ -93,8 +93,11 @@ func TestSettingsDefaultAndRoundTrip(t *testing.T) {
 	if def.MaxRate != 200 {
 		t.Fatalf("默认 MaxRate 期望 200，实际 %d", def.MaxRate)
 	}
+	if def.Theme != "light" {
+		t.Fatalf("默认 Theme 期望 light，实际 %q", def.Theme)
+	}
 
-	want := model.Settings{Whitelist: "10.0.0.0/24\n192.168.1.1", AllowPublic: true, MaxRate: 50}
+	want := model.Settings{Whitelist: "10.0.0.0/24\n192.168.1.1", AllowPublic: true, MaxRate: 50, Theme: "dark"}
 	if err := s.SaveSettings(want); err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +105,26 @@ func TestSettingsDefaultAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Whitelist != want.Whitelist || got.AllowPublic != want.AllowPublic || got.MaxRate != want.MaxRate {
+	if got.Whitelist != want.Whitelist || got.AllowPublic != want.AllowPublic || got.MaxRate != want.MaxRate || got.Theme != want.Theme {
 		t.Fatalf("设置回读不一致: got %+v want %+v", got, want)
+	}
+}
+
+// TestSettingsLegacyNoTheme 模拟老库（JSON 里没有 theme 字段），读取时应补默认 light
+func TestSettingsLegacyNoTheme(t *testing.T) {
+	s := newTestStore(t)
+	// 直接写入老格式 JSON（无 theme 字段）
+	_, err := s.db.Exec(`INSERT INTO settings(key, value) VALUES ('main', ?)`,
+		`{"whitelist":"10.0.0.1","allowPublic":false,"maxRate":200}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Theme != "light" {
+		t.Fatalf("老库缺 theme 时应补默认 light，实际 %q", got.Theme)
 	}
 }
 

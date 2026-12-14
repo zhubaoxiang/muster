@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>点兵 · AI 资产测绘</title>
+    <script>
+      // 首屏先应用上次主题，避免异步加载设置时的浅色闪烁
+      try {
+        var t = localStorage.getItem('muster-theme')
+        if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t)
+      } catch (e) {}
+    </script>
+    <style>html, body { margin: 0; background: #f4f5f7; } html[data-theme='dark'], html[data-theme='dark'] body { background: #14181d; }</style>
   </head>
   <body>
     <div id="app"></div>

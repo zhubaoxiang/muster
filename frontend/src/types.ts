@@ -32,8 +32,11 @@ export interface Progress {
   error?: string
 }
 
+export type Theme = 'light' | 'dark'
+
 export interface Settings {
   whitelist: string
   allowPublic: boolean
   maxRate: number
+  theme: Theme
 }

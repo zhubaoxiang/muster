@@ -1,11 +1,40 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, isNativeNow, onProgress } from './services/api'
-import type { Asset, Progress, Settings } from './types'
-import logoUrl from './assets/logo.png'
+import type { Asset, Progress, Settings, Theme } from './types'
+import logoLight from './assets/logo.png'
+import logoDark from './assets/logo-dark.png'
 
-const settings = ref<Settings>({ whitelist: '', allowPublic: false, maxRate: 200 })
+const settings = ref<Settings>({ whitelist: '', allowPublic: false, maxRate: 200, theme: 'light' })
 const showSettings = ref(true)
+const theme = ref<Theme>('light')
+// 顶栏 logo 随主题切换：浅色主题用深色图形，深色主题用亮色图形
+const logoUrl = computed(() => theme.value === 'dark' ? logoDark : logoLight)
+
+// 应用主题到根节点 data-theme（CSS 变量据此切换）+ 原生标题栏
+function applyTheme(t: Theme) {
+  theme.value = t
+  document.documentElement.setAttribute('data-theme', t)
+  try { localStorage.setItem('muster-theme', t) } catch (e) {}
+  api.SetTheme(t).catch(() => {})
+}
+
+// 切换主题并持久化（不覆盖其他设置项）
+async function toggleTheme() {
+  const next: Theme = theme.value === 'dark' ? 'light' : 'dark'
+  applyTheme(next)
+  settings.value.theme = next
+  try {
+    await api.SaveSettings(settings.value)
+  } catch (e) {
+    errorMsg.value = `保存主题失败: ${e}`
+  }
+}
+
+// 首次加载设置后应用已保存主题
+watch(() => settings.value, s => {
+  if (s.theme === 'dark' || s.theme === 'light') applyTheme(s.theme)
+}, { immediate: true })
 
 const form = reactive({
   targets: '',
@@ -215,9 +244,17 @@ function pct(): number {
           {{ isNative ? '引擎已连接' : '浏览器演示模式' }}
         </span>
       </div>
-      <button class="btn ghost" @click="showSettings = !showSettings">
-        {{ showSettings ? '收起设置' : '目标与白名单' }}
-      </button>
+      <div class="topbar-actions">
+        <button class="btn ghost theme-toggle" @click="toggleTheme"
+          :title="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'">
+          <span v-if="theme === 'dark'" class="theme-icon">☀</span>
+          <span v-else class="theme-icon">☾</span>
+          {{ theme === 'dark' ? '浅色' : '深色' }}
+        </button>
+        <button class="btn ghost" @click="showSettings = !showSettings">
+          {{ showSettings ? '收起设置' : '目标与白名单' }}
+        </button>
+      </div>
     </header>
 
     <div v-if="showSettings" class="card">
@@ -330,47 +367,107 @@ function pct(): number {
 </template>
 
 <style scoped>
-.layout { display: flex; flex-direction: column; gap: 12px; padding: 16px; height: 100vh; box-sizing: border-box; }
+/* ---- 主题变量：浅色为默认，[data-theme=dark] 覆盖 ---- */
+:global(:root) {
+  --bg: #f4f5f7;
+  --card-bg: #ffffff;
+  --text: #1f2328;
+  --text-dim: #6b7280;
+  --border: rgba(0,0,0,.12);
+  --border-strong: rgba(0,0,0,.2);
+  --input-bg: #ffffff;
+  --btn-bg: #f1efe8;
+  --brand: #185fa5;
+  --brand-text: #ffffff;
+  --track: #eceae4;
+  --progress: #1d9e75;
+  --badge-native-bg: #e1f5ee;
+  --badge-native-text: #0f6e56;
+  --badge-mock-bg: #faeeda;
+  --badge-mock-text: #854f0b;
+  --danger-bg: #fcebeb;
+  --danger-border: #e24b4a;
+  --danger-text: #a32d2d;
+  --error-border: #f7c1c1;
+  --tag-bg: #eeedfe;
+  --tag-text: #3c3489;
+  --ok: #0f6e56;
+  --warn: #a32d2d;
+}
+:global(:root[data-theme='dark']) {
+  --bg: #14181d;
+  --card-bg: #1e242b;
+  --text: #e6e9ed;
+  --text-dim: #9aa3ad;
+  --border: rgba(255,255,255,.12);
+  --border-strong: rgba(255,255,255,.22);
+  --input-bg: #12161b;
+  --btn-bg: #2a313a;
+  --brand: #4a9fe0;
+  --brand-text: #0b1a26;
+  --track: #2a313a;
+  --progress: #2fbf8f;
+  --badge-native-bg: #143a30;
+  --badge-native-text: #6fe0b8;
+  --badge-mock-bg: #3a2d14;
+  --badge-mock-text: #f0c377;
+  --danger-bg: #3a1f1f;
+  --danger-border: #e24b4a;
+  --danger-text: #f09a98;
+  --error-border: #7a3535;
+  --tag-bg: #2a2850;
+  --tag-text: #c3bcff;
+  --ok: #6fe0b8;
+  --warn: #f09a98;
+}
+
+.layout { display: flex; flex-direction: column; gap: 12px; padding: 16px; height: 100vh; box-sizing: border-box;
+  background: var(--bg); color: var(--text); }
 .topbar { display: flex; justify-content: space-between; align-items: center; }
+.topbar-actions { display: flex; align-items: center; gap: 8px; }
 .brand { display: flex; align-items: center; gap: 10px; }
 .brand h1 { font-size: 18px; margin: 0; font-weight: 600; }
 .logo { width: 26px; height: 26px; display: inline-block; object-fit: contain; }
 .mode-badge { font-size: 12px; padding: 2px 10px; border-radius: 999px; }
-.mode-badge.native { background: #e1f5ee; color: #0f6e56; }
-.mode-badge.mock { background: #faeeda; color: #854f0b; }
-.card { background: #fff; border: 1px solid rgba(0,0,0,.12); border-radius: 12px; padding: 14px 16px; }
+.mode-badge.native { background: var(--badge-native-bg); color: var(--badge-native-text); }
+.mode-badge.mock { background: var(--badge-mock-bg); color: var(--badge-mock-text); }
+.card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
 .card.grow { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
 .card h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
-.hint { font-size: 12px; color: #888780; margin: 4px 0 8px; }
-textarea { width: 100%; box-sizing: border-box; font-family: var(--font-mono, monospace); font-size: 13px; padding: 8px 10px; border: 1px solid rgba(0,0,0,.2); border-radius: 8px; resize: vertical; }
-input[type="text"], input:not([type]) { flex: 1; font-size: 13px; padding: 6px 10px; border: 1px solid rgba(0,0,0,.2); border-radius: 8px; }
+.hint { font-size: 12px; color: var(--text-dim); margin: 4px 0 8px; }
+textarea { width: 100%; box-sizing: border-box; font-family: var(--font-mono, monospace); font-size: 13px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 8px; resize: vertical;
+  background: var(--input-bg); color: var(--text); }
+input[type="text"], input:not([type]) { flex: 1; font-size: 13px; padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--input-bg); color: var(--text); }
 input.num { width: 80px; flex: none; }
 .row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .row label { font-size: 13px; }
 .check { display: flex; align-items: center; gap: 6px; }
 .actions { margin-top: 12px; }
-.btn { font-size: 13px; padding: 7px 16px; border-radius: 8px; border: 1px solid rgba(0,0,0,.15); background: #f1efe8; cursor: pointer; }
-.btn.primary { background: #185fa5; border-color: #185fa5; color: #fff; }
+.btn { font-size: 13px; padding: 7px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--btn-bg); color: var(--text); cursor: pointer; }
+.btn.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-text); }
 .btn.primary:disabled { opacity: .5; cursor: not-allowed; }
-.btn.danger { background: #fcebeb; border-color: #e24b4a; color: #a32d2d; }
+.btn.danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
 .btn.danger:disabled { opacity: .5; cursor: not-allowed; }
 .btn.ghost { background: transparent; }
+.theme-toggle { display: inline-flex; align-items: center; gap: 6px; }
+.theme-icon { font-size: 15px; line-height: 1; }
 .progress-block { margin-top: 12px; }
-.bar { height: 8px; background: #eceae4; border-radius: 999px; overflow: hidden; }
-.fill { height: 100%; background: #1d9e75; transition: width .3s; border-radius: 999px; }
-.progress-text { font-size: 12px; color: #5f5e5a; margin-top: 6px; }
-.error { margin-top: 10px; font-size: 13px; color: #a32d2d; background: #fcebeb; border: 1px solid #f7c1c1; border-radius: 8px; padding: 8px 12px; }
+.bar { height: 8px; background: var(--track); border-radius: 999px; overflow: hidden; }
+.fill { height: 100%; background: var(--progress); transition: width .3s; border-radius: 999px; }
+.progress-text { font-size: 12px; color: var(--text-dim); margin-top: 6px; }
+.error { margin-top: 10px; font-size: 13px; color: var(--danger-text); background: var(--danger-bg); border: 1px solid var(--error-border); border-radius: 8px; padding: 8px 12px; }
 .table-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .table-header h2 { margin: 0; }
 .table-wrap { flex: 1; overflow: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th { text-align: left; font-weight: 500; color: #5f5e5a; padding: 6px 8px; border-bottom: 1px solid rgba(0,0,0,.12); position: sticky; top: 0; background: #fff; }
-td { padding: 6px 8px; border-bottom: 1px solid rgba(0,0,0,.06); vertical-align: top; }
+th { text-align: left; font-weight: 500; color: var(--text-dim); padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--card-bg); }
+td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .mono { font-family: var(--font-mono, monospace); }
 .title-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tag { display: inline-block; background: #eeedfe; color: #3c3489; font-size: 12px; padding: 1px 8px; border-radius: 999px; margin: 1px 4px 1px 0; }
-.status.ok { color: #0f6e56; }
-.status.warn { color: #a32d2d; }
-.dim { color: #888780; font-size: 12px; }
-.empty { text-align: center; color: #888780; padding: 24px 0; }
+.tag { display: inline-block; background: var(--tag-bg); color: var(--tag-text); font-size: 12px; padding: 1px 8px; border-radius: 999px; margin: 1px 4px 1px 0; }
+.status.ok { color: var(--ok); }
+.status.warn { color: var(--warn); }
+.dim { color: var(--text-dim); font-size: 12px; }
+.empty { text-align: center; color: var(--text-dim); padding: 24px 0; }
 </style>

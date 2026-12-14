@@ -56,6 +56,7 @@ type Settings struct {
 	Whitelist   string `json:"whitelist"`   // 换行分隔的目标列表
 	AllowPublic bool   `json:"allowPublic"` // 公网解锁开关
 	MaxRate     int    `json:"maxRate"`     // 全局并发硬顶
+	Theme       string `json:"theme"`       // 界面主题：light / dark，空值按 light 处理（兼容老库）
 }
 
 // DefaultPorts 首期 Web 探测默认端口集
