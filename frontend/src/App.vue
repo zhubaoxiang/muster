@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api, isNativeNow, onProgress } from './services/api'
 import type { Asset, Progress, Settings } from './types'
+import logoUrl from './assets/logo.png'
 
 const settings = ref<Settings>({ whitelist: '', allowPublic: false, maxRate: 200 })
 const showSettings = ref(true)
@@ -208,7 +209,7 @@ function pct(): number {
   <div class="layout">
     <header class="topbar">
       <div class="brand">
-        <span class="logo"></span>
+        <img class="logo" :src="logoUrl" alt="Muster" />
         <h1>点兵 · AI 资产测绘</h1>
         <span class="mode-badge" :class="isNative ? 'native' : 'mock'">
           {{ isNative ? '引擎已连接' : '浏览器演示模式' }}
@@ -333,7 +334,7 @@ function pct(): number {
 .topbar { display: flex; justify-content: space-between; align-items: center; }
 .brand { display: flex; align-items: center; gap: 10px; }
 .brand h1 { font-size: 18px; margin: 0; font-weight: 600; }
-.logo { width: 14px; height: 14px; border-radius: 4px; background: #185fa5; display: inline-block; }
+.logo { width: 26px; height: 26px; display: inline-block; object-fit: contain; }
 .mode-badge { font-size: 12px; padding: 2px 10px; border-radius: 999px; }
 .mode-badge.native { background: #e1f5ee; color: #0f6e56; }
 .mode-badge.mock { background: #faeeda; color: #854f0b; }
