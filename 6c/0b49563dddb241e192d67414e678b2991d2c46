@@ -1,0 +1,14 @@
+frontend/src/App.vue
+  h_1c2395c8f9a92f 5,212,337
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6c0b49563dddb241e192d67414e678b2991d2c46",
+  "prompts": {},
+  "humans": {
+    "h_1c2395c8f9a92f": {
+      "author": "zhubaoxiang2 <zhubaoxiang2@intra.nsfocus.com>"
+    }
+  }
+}

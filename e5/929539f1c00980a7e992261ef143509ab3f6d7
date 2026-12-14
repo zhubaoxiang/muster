@@ -1,0 +1,34 @@
+app.go
+  h_1c2395c8f9a92f 40-60
+frontend/index.html
+  h_1c2395c8f9a92f 7-14
+frontend/src/App.vue
+  h_1c2395c8f9a92f 2,4-6,8,10-37,247-257,370-425,427,432-434,437-441,447-448,450,453-454,456-459,464-465,468-472
+frontend/src/services/api.ts
+  h_1c2395c8f9a92f 1,10,74,76-77,111-114
+frontend/src/types.ts
+  h_1c2395c8f9a92f 35-36,41
+frontend/wailsjs/go/main/App.d.ts
+  h_1c2395c8f9a92f 11-12
+frontend/wailsjs/go/main/App.js
+  h_1c2395c8f9a92f 17-20
+frontend/wailsjs/go/models.ts
+  h_1c2395c8f9a92f 81,92
+internal/model/model.go
+  h_1c2395c8f9a92f 59
+internal/store/store.go
+  h_1c2395c8f9a92f 186,191-195,200-204
+internal/store/store_test.go
+  h_1c2395c8f9a92f 96-98,100,108,113-130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e5929539f1c00980a7e992261ef143509ab3f6d7",
+  "prompts": {},
+  "humans": {
+    "h_1c2395c8f9a92f": {
+      "author": "zhubaoxiang2 <zhubaoxiang2@intra.nsfocus.com>"
+    }
+  }
+}
