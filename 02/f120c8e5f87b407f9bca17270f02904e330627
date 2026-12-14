@@ -1,0 +1,18 @@
+.gitattributes
+  h_1c2395c8f9a92f 1-12
+LICENSE
+  h_1c2395c8f9a92f 1-21
+README.md
+  h_1c2395c8f9a92f 17-24,36-40,43-45,69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "02f120c8e5f87b407f9bca17270f02904e330627",
+  "prompts": {},
+  "humans": {
+    "h_1c2395c8f9a92f": {
+      "author": "zhubaoxiang2 <zhubaoxiang2@intra.nsfocus.com>"
+    }
+  }
+}
