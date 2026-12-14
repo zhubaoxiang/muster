@@ -1,0 +1,32 @@
+app.go
+  h_42200a7b44d727 26,44-46,73-75,157-165,168,170,172,179-181,183-188,194-214,300,303,308-309,311
+autostart.go
+  h_42200a7b44d727 1-36
+data.go
+  h_42200a7b44d727 1-90
+internal/model/model.go
+  h_42200a7b44d727 75,77,81-109
+internal/store/store.go
+  h_42200a7b44d727 437-451,453,459-482,486,496-567
+internal/store/store_data_test.go
+  h_42200a7b44d727 1-153
+main.go
+  h_42200a7b44d727 25-28
+tray.go
+  h_42200a7b44d727 4,117-125,128,130-133,138-150
+util.go
+  h_42200a7b44d727 3-7,12-57
+util_test.go
+  h_42200a7b44d727 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7e2b153ee214eb2833149b103c815b45c9264b4a",
+  "prompts": {},
+  "humans": {
+    "h_42200a7b44d727": {
+      "author": "zhubaoxiang <31495734+zhubaoxiang@users.noreply.github.com>"
+    }
+  }
+}
