@@ -27,6 +27,19 @@ type Asset struct {
 	LastSeen    time.Time `json:"lastSeen"`
 }
 
+// AssetChange 资产变更记录：本轮扫描对比上一轮快照产生的 diff。
+// ChangeType: added（新发现）/ changed（指纹、标题、状态等变化）/ removed（扫描范围内消失）。
+type AssetChange struct {
+	ID         int64     `json:"id"`
+	TaskID     string    `json:"taskId"`
+	ChangeType string    `json:"changeType"`
+	Host       string    `json:"host"`
+	Port       int       `json:"port"`
+	Scheme     string    `json:"scheme"`
+	Detail     string    `json:"detail"`
+	DetectedAt time.Time `json:"detectedAt"`
+}
+
 // Progress 实时进度事件
 type Progress struct {
 	TaskID  string `json:"taskId"`

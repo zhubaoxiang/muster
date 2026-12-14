@@ -32,6 +32,31 @@ export interface Progress {
   error?: string
 }
 
+// 资产变更记录：本轮扫描对比上一轮快照产生的 diff
+export interface AssetChange {
+  id: number
+  taskId: string
+  changeType: 'added' | 'changed' | 'removed'
+  host: string
+  port: number
+  scheme: string
+  detail: string
+  detectedAt: string
+}
+
+// 任务审计记录
+export interface TaskMeta {
+  taskId: string
+  mode: string
+  fullRange: boolean
+  portCount: number
+  hostsAlive: number
+  portsOpen: number
+  assetsFound: number
+  startedAt: string
+  finishedAt: string
+}
+
 export type Theme = 'light' | 'dark'
 
 export interface Settings {

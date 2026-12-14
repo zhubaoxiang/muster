@@ -100,6 +100,16 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 		return
 	}
 
+	// 变更监控：以扫描前的资产状态作为对比基准；本轮实际扫描的主机集合用于判定下线
+	if err := e.store.PrepareSnapshot(); err != nil {
+		emit(model.Progress{TaskID: taskID, Stage: "store-error", Error: "快照失败: " + err.Error()})
+	}
+	scanned := map[string]bool{}
+	for _, h := range resolved {
+		scanned[h] = true
+	}
+	foundAssets := map[string]model.Asset{}
+
 	ports := req.Ports
 	if req.Mode == "deep" && req.FullRange {
 		// 全端口 1-65535：TCP Connect 方式可行，量级 = 主机数 × 65535，
@@ -129,6 +139,15 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 		meta.AssetsFound = found
 		meta.FinishedAt = time.Now()
 		_ = e.store.SaveTask(meta)
+		// 被取消的扫描数据不完整，跳过 diff 避免误报下线
+		if ctx.Err() == nil {
+			if n, err := e.store.ComputeChanges(taskID, foundAssets, scanned); err != nil {
+				emit(model.Progress{TaskID: taskID, Stage: "store-error", Error: "变更计算失败: " + err.Error()})
+			} else if n > 0 {
+				emit(model.Progress{TaskID: taskID, Stage: "changes", Found: n,
+					Current: fmt.Sprintf("检测到 %d 处变更", n)})
+			}
+		}
 	}()
 
 	// produce 按模式选择流水线：fast = Web 端口直探；deep = 主机发现 → 端口扫描 → Web 探测 → tcp 资产
@@ -205,6 +224,7 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 		a.TaskID = taskID
 		a.FirstSeen = time.Now()
 		a.LastSeen = a.FirstSeen
+		foundAssets[store.AssetKey(a.Host, a.Port, a.Scheme)] = a
 		batch = append(batch, a)
 		if len(batch) >= 50 {
 			flush()

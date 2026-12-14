@@ -1,10 +1,13 @@
-import type { Asset, Progress, ScanRequest, Settings, Theme } from '../types'
+import type { Asset, AssetChange, Progress, ScanRequest, Settings, TaskMeta, Theme } from '../types'
 
 // Go 侧 Wails 绑定接口（wails build/dev 时由 wailsjs 自动生成）
 type GoApp = {
   StartScan(req: ScanRequest): Promise<string>
   StopScan(): Promise<void>
   GetAssets(limit: number): Promise<Asset[]>
+  GetChanges(limit: number): Promise<AssetChange[]>
+  GetTasks(): Promise<TaskMeta[]>
+  ExportAssets(format: string, assets: Asset[]): Promise<string>
   GetSettings(): Promise<Settings>
   SaveSettings(s: Settings): Promise<void>
   SetTheme(theme: Theme): Promise<void>
@@ -31,6 +34,69 @@ function nativeApp(): GoApp | null {
 
 export function isNativeNow(): boolean {
   return !!nativeApp()
+}
+
+// ---------- 导出内容生成（仅浏览器 mock 模式使用，真机由 Go 侧生成并弹原生保存框） ----------
+const exportColumns = ['ID', '主机', '端口', '协议', '状态码', '标题', 'Server', '指纹', '首次发现', '最近发现', '任务ID']
+
+function fmtStamp(s: string): string {
+  return s ? s.slice(0, 19).replace('T', ' ') : ''
+}
+
+function csvCell(v: string | number): string {
+  const s = String(v ?? '')
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
+function buildCSV(assets: Asset[]): string {
+  const lines = [exportColumns.map(csvCell).join(',')]
+  for (const a of assets) {
+    lines.push([
+      a.id, a.host, a.port, a.scheme, a.status, a.title, a.server,
+      (a.fingerprint || []).join(' | '),
+      fmtStamp(a.firstSeen), fmtStamp(a.lastSeen), a.taskId
+    ].map(csvCell).join(','))
+  }
+  return '\uFEFF' + lines.join('\r\n') // BOM：Excel 打开中文不乱码
+}
+
+function htmlEsc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function buildHTML(assets: Asset[]): string {
+  const head = exportColumns.map(c => `<th>${htmlEsc(c)}</th>`).join('')
+  const rows = assets.map(a => '<tr>' + [
+    `<td class="mono">${a.id}</td>`,
+    `<td class="mono">${htmlEsc(a.host)}</td>`,
+    `<td class="mono">${a.port}</td>`,
+    `<td>${htmlEsc(a.scheme)}</td>`,
+    `<td>${a.scheme === 'tcp' ? '<span class="ok">TCP开放</span>' : `<span class="${a.status < 400 ? 'ok' : 'warn'}">${a.status}</span>`}</td>`,
+    `<td>${htmlEsc(a.title)}</td>`,
+    `<td>${htmlEsc(a.server)}</td>`,
+    `<td>${(a.fingerprint || []).map(f => `<span class="tag">${htmlEsc(f)}</span>`).join('') || '<span class="dim">—</span>'}</td>`,
+    `<td class="dim">${fmtStamp(a.firstSeen)}</td>`,
+    `<td class="dim">${fmtStamp(a.lastSeen)}</td>`,
+    `<td class="mono dim">${htmlEsc(a.taskId)}</td>`
+  ].join('') + '</tr>').join('\n')
+  const empty = assets.length ? '' : `<tr><td colspan="${exportColumns.length}" class="empty">暂无资产</td></tr>`
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>点兵 · 资产清单</title>
+<style>
+body{margin:0;padding:28px;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#1f2328;background:#f4f5f7}
+.wrap{max-width:1200px;margin:0 auto;background:#fff;border:1px solid #e3e6ea;border-radius:12px;padding:24px 28px}
+h1{font-size:20px;margin:0 0 4px}.meta{font-size:13px;color:#6b7280;margin-bottom:18px}.meta b{color:#185fa5}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:8px 10px;border-bottom:1px solid #eceef1;text-align:left;vertical-align:top}
+th{background:#fafbfc;font-weight:600;color:#4b5563}.mono{font-family:Consolas,monospace}
+.tag{display:inline-block;background:#eeedfe;color:#3c3489;font-size:12px;padding:1px 8px;border-radius:999px;margin:1px 4px 1px 0}
+.dim{color:#9aa3ad}.ok{color:#0f6e56}.warn{color:#a32d2d}.empty{text-align:center;color:#9aa3ad;padding:32px 0}
+</style></head>
+<body><div class="wrap">
+<h1>点兵 · AI 资产测绘 — 资产清单</h1>
+<div class="meta">共 <b>${assets.length}</b> 条资产 · 导出时间 ${fmtStamp(new Date().toISOString())}</div>
+<table><thead><tr>${head}</tr></thead><tbody>${rows}${empty}</tbody></table>
+</div></body></html>`
 }
 
 // ---------- 浏览器开发模式的 mock 实现 ----------
@@ -70,12 +136,49 @@ const mockApp: GoApp = {
   async GetAssets(limit: number): Promise<Asset[]> {
     return mockAssets.slice(0, limit)
   },
+  async GetChanges(limit: number): Promise<AssetChange[]> {
+    return mockChanges.slice(0, limit)
+  },
+  async GetTasks(): Promise<TaskMeta[]> {
+    return mockTasks
+  },
+  async ExportAssets(format: string, assets: Asset[]): Promise<string> {
+    const isCSV = format.toLowerCase() === 'csv'
+    const content = isCSV ? buildCSV(assets) : buildHTML(assets)
+    const ext = isCSV ? 'csv' : 'html'
+    const filename = `muster-assets-${Date.now()}.${ext}`
+    const blob = new Blob([content], { type: isCSV ? 'text/csv;charset=utf-8' : 'text/html;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return filename
+  },
   async GetSettings(): Promise<Settings> {
     return { whitelist: '', allowPublic: false, maxRate: 200, theme: 'light' }
   },
   async SaveSettings(s: Settings): Promise<void> {},
   async SetTheme(theme: Theme): Promise<void> {}
 }
+
+// mock 演示数据：浏览器模式下也能看到变更记录与任务历史视图
+const mockChanges: AssetChange[] = (() => {
+  const t = new Date().toISOString()
+  return [
+    { id: 1, taskId: 't-demo', changeType: 'added', host: '192.168.1.10', port: 8080, scheme: 'http', detail: '新发现资产', detectedAt: t },
+    { id: 2, taskId: 't-demo', changeType: 'changed', host: '192.168.1.1', port: 80, scheme: 'http', detail: '标题「旧后台」→「OA 系统」；指纹 [Nginx] → [Nginx, Vue]', detectedAt: t },
+    { id: 3, taskId: 't-demo', changeType: 'removed', host: '192.168.1.20', port: 443, scheme: 'https', detail: '资产在扫描范围内消失', detectedAt: t }
+  ]
+})()
+const mockTasks: TaskMeta[] = [{
+  taskId: 't-demo', mode: 'deep', fullRange: false, portCount: 100, hostsAlive: 12,
+  portsOpen: 34, assetsFound: 9,
+  startedAt: new Date(Date.now() - 300000).toISOString(), finishedAt: new Date().toISOString()
+}]
 
 let mockAssets: Asset[] = []
 const mockEmitter = {
@@ -88,6 +191,11 @@ const mockEmitter = {
 }
 
 // 每个方法调用时优先走真绑定，绑定未就位才降级 mock
+// 数组返回值统一兜底为 []：Go 的 nil slice 会被序列化成 null，
+// 一旦漏到组件里 .length/.filter 就会抛错导致整页白屏。
+const asList = <T,>(p: Promise<T[]> | T[]): Promise<T[]> =>
+  Promise.resolve(p).then(v => Array.isArray(v) ? v : [])
+
 export const api: GoApp = {
   StartScan(req) {
     const a = nativeApp()
@@ -99,7 +207,19 @@ export const api: GoApp = {
   },
   GetAssets(limit) {
     const a = nativeApp()
-    return a ? a.GetAssets(limit) : mockApp.GetAssets(limit)
+    return asList(a ? a.GetAssets(limit) : mockApp.GetAssets(limit))
+  },
+  GetChanges(limit) {
+    const a = nativeApp()
+    return asList(a ? a.GetChanges(limit) : mockApp.GetChanges(limit))
+  },
+  GetTasks() {
+    const a = nativeApp()
+    return asList(a ? a.GetTasks() : mockApp.GetTasks())
+  },
+  ExportAssets(format, assets) {
+    const a = nativeApp()
+    return a ? a.ExportAssets(format, assets) : mockApp.ExportAssets(format, assets)
   },
   GetSettings() {
     const a = nativeApp()

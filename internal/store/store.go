@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // 纯 Go 驱动，无需 CGO
@@ -68,6 +70,30 @@ func (s *Store) migrate() error {
 			started_at TEXT NOT NULL,
 			finished_at TEXT NOT NULL DEFAULT ''
 		)`,
+		// 上一轮扫描结束时的资产快照，作为下一轮 diff 的基准
+		`CREATE TABLE IF NOT EXISTS asset_snapshot (
+			host TEXT NOT NULL,
+			port INTEGER NOT NULL,
+			scheme TEXT NOT NULL,
+			status INTEGER NOT NULL DEFAULT 0,
+			title TEXT NOT NULL DEFAULT '',
+			server TEXT NOT NULL DEFAULT '',
+			fingerprint TEXT NOT NULL DEFAULT '[]',
+			task_id TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY(host, port, scheme)
+		)`,
+		`CREATE TABLE IF NOT EXISTS asset_changes (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			task_id TEXT NOT NULL,
+			change_type TEXT NOT NULL,
+			host TEXT NOT NULL,
+			port INTEGER NOT NULL,
+			scheme TEXT NOT NULL,
+			detail TEXT NOT NULL DEFAULT '',
+			detected_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_changes_task ON asset_changes(task_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_changes_time ON asset_changes(detected_at)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
@@ -126,7 +152,9 @@ func (s *Store) ListAssets(limit int) ([]model.Asset, error) {
 	}
 	defer rows.Close()
 
-	var out []model.Asset
+	// 必须初始化为空切片而非 nil：nil slice 会被 JSON 序列化成 null，
+	// 前端拿到 null 后调 .length / .filter 会抛错导致整页白屏。
+	out := make([]model.Asset, 0)
 	for rows.Next() {
 		var a model.Asset
 		var fp, fs, ls string
@@ -136,9 +164,225 @@ func (s *Store) ListAssets(limit int) ([]model.Asset, error) {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(fp), &a.Fingerprint)
+		if a.Fingerprint == nil {
+			a.Fingerprint = []string{} // nil 会序列化成 null，前端 v-for/?.length 都按空数组处理更稳
+		}
 		a.FirstSeen = parseTime(fs)
 		a.LastSeen = parseTime(ls)
 		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// AssetKey 资产唯一键，与 assets 表的 UNIQUE(host, port, scheme) 对应。
+func AssetKey(host string, port int, scheme string) string {
+	return host + "|" + strconv.Itoa(port) + "|" + scheme
+}
+
+// PrepareSnapshot 把当前资产全量复制为快照，作为本轮扫描的对比基准。
+// 由 App 层单任务锁保证不会与扫描并发执行。
+func (s *Store) PrepareSnapshot() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM asset_snapshot`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO asset_snapshot
+		(host, port, scheme, status, title, server, fingerprint, task_id)
+		SELECT host, port, scheme, status, title, server, fingerprint, task_id FROM assets`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type snapAsset struct {
+	host, scheme, title, server, fingerprint, taskID string
+	port, status                                     int
+}
+
+// ComputeChanges 对比上一轮快照与本轮发现，写入变更记录，并把快照刷新为扫描后状态。
+// found 的 key 为 AssetKey；scanned 为本轮实际扫描过的主机集合——只有该范围内的
+// 资产才可能被判为 removed，避免把未扫描的历史资产误报为下线。
+func (s *Store) ComputeChanges(taskID string, found map[string]model.Asset, scanned map[string]bool) (int, error) {
+	rows, err := s.db.Query(`SELECT host, port, scheme, status, title, server, fingerprint, task_id FROM asset_snapshot`)
+	if err != nil {
+		return 0, err
+	}
+	snaps := map[string]snapAsset{}
+	for rows.Next() {
+		var x snapAsset
+		if err := rows.Scan(&x.host, &x.port, &x.scheme, &x.status, &x.title, &x.server, &x.fingerprint, &x.taskID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		snaps[AssetKey(x.host, x.port, x.scheme)] = x
+	}
+	rows.Close()
+
+	now := time.Now()
+	stamp := now.Format(time.RFC3339)
+	var changes []model.AssetChange
+
+	// 新发现 / 内容变化
+	for key, cur := range found {
+		old, ok := snaps[key]
+		if !ok {
+			changes = append(changes, model.AssetChange{
+				TaskID: taskID, ChangeType: "added", Host: cur.Host, Port: cur.Port,
+				Scheme: cur.Scheme, Detail: "新发现资产", DetectedAt: now,
+			})
+			continue
+		}
+		if d := diffDetail(old.status, old.title, old.server, old.fingerprint, cur); d != "" {
+			changes = append(changes, model.AssetChange{
+				TaskID: taskID, ChangeType: "changed", Host: cur.Host, Port: cur.Port,
+				Scheme: cur.Scheme, Detail: d, DetectedAt: now,
+			})
+		}
+	}
+	// 扫描范围内消失的资产
+	for key, old := range snaps {
+		if !scanned[old.host] {
+			continue
+		}
+		if _, ok := found[key]; ok {
+			continue
+		}
+		changes = append(changes, model.AssetChange{
+			TaskID: taskID, ChangeType: "removed", Host: old.host, Port: old.port,
+			Scheme: old.scheme, Detail: "资产在扫描范围内消失", DetectedAt: now,
+		})
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	chStmt, err := tx.Prepare(`INSERT INTO asset_changes
+		(task_id, change_type, host, port, scheme, detail, detected_at) VALUES (?,?,?,?,?,?,?)`)
+	if err != nil {
+		return 0, err
+	}
+	defer chStmt.Close()
+	for _, c := range changes {
+		if _, err := chStmt.Exec(c.TaskID, c.ChangeType, c.Host, c.Port, c.Scheme, c.Detail, stamp); err != nil {
+			return 0, err
+		}
+	}
+
+	// 刷新快照：保留不在本轮扫描范围内的历史资产 + 本轮发现的资产。
+	// 这样消失的资产不会在下一轮被重复报 removed。
+	if _, err := tx.Exec(`DELETE FROM asset_snapshot`); err != nil {
+		return 0, err
+	}
+	snapStmt, err := tx.Prepare(`INSERT INTO asset_snapshot
+		(host, port, scheme, status, title, server, fingerprint, task_id) VALUES (?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return 0, err
+	}
+	defer snapStmt.Close()
+	for _, old := range snaps {
+		if scanned[old.host] {
+			continue // 在扫描范围内但没被发现 = 已消失，从快照剔除
+		}
+		if _, err := snapStmt.Exec(old.host, old.port, old.scheme, old.status, old.title,
+			old.server, old.fingerprint, old.taskID); err != nil {
+			return 0, err
+		}
+	}
+	for _, cur := range found {
+		fp, _ := json.Marshal(cur.Fingerprint)
+		task := cur.TaskID
+		if _, err := snapStmt.Exec(cur.Host, cur.Port, cur.Scheme, cur.Status, cur.Title,
+			cur.Server, string(fp), task); err != nil {
+			return 0, err
+		}
+	}
+	return len(changes), tx.Commit()
+}
+
+// diffDetail 生成人类可读的字段变化详情，无变化返回空串。
+func diffDetail(oldStatus int, oldTitle, oldServer, oldFP string, cur model.Asset) string {
+	var parts []string
+	if oldStatus != cur.Status {
+		parts = append(parts, fmt.Sprintf("状态码 %d → %d", oldStatus, cur.Status))
+	}
+	if oldTitle != cur.Title {
+		parts = append(parts, fmt.Sprintf("标题「%s」→「%s」", trunc(oldTitle, 40), trunc(cur.Title, 40)))
+	}
+	if oldServer != cur.Server {
+		parts = append(parts, fmt.Sprintf("Server「%s」→「%s」", trunc(oldServer, 40), trunc(cur.Server, 40)))
+	}
+	fp, _ := json.Marshal(cur.Fingerprint)
+	if oldFP != string(fp) {
+		parts = append(parts, fmt.Sprintf("指纹 %s → %s", trunc(oldFP, 60), trunc(string(fp), 60)))
+	}
+	return strings.Join(parts, "；")
+}
+
+func trunc(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+// ListChanges 按时间倒序返回变更记录。
+func (s *Store) ListChanges(limit int) ([]model.AssetChange, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 200
+	}
+	rows, err := s.db.Query(`SELECT id, task_id, change_type, host, port, scheme, detail, detected_at
+		FROM asset_changes ORDER BY detected_at DESC, id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	// 空切片而非 nil，避免序列化成 null 让前端崩溃
+	out := make([]model.AssetChange, 0)
+	for rows.Next() {
+		var c model.AssetChange
+		var at string
+		if err := rows.Scan(&c.ID, &c.TaskID, &c.ChangeType, &c.Host, &c.Port, &c.Scheme, &c.Detail, &at); err != nil {
+			return nil, err
+		}
+		c.DetectedAt = parseTime(at)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ListTasks 按开始时间倒序返回任务审计列表。
+func (s *Store) ListTasks(limit int) ([]model.TaskMeta, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`SELECT task_id, mode, full_range, port_count, hosts_alive, ports_open,
+		assets_found, started_at, finished_at FROM tasks ORDER BY started_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	// 空切片而非 nil，避免序列化成 null 让前端崩溃
+	out := make([]model.TaskMeta, 0)
+	for rows.Next() {
+		var t model.TaskMeta
+		var fullRange, portsOpen int
+		var started, finished string
+		if err := rows.Scan(&t.TaskID, &t.Mode, &fullRange, &t.PortCount, &t.HostsAlive,
+			&portsOpen, &t.AssetsFound, &started, &finished); err != nil {
+			return nil, err
+		}
+		t.FullRange = fullRange != 0
+		t.PortsOpen = portsOpen
+		t.StartedAt = parseTime(started)
+		t.FinishedAt = parseTime(finished)
+		out = append(out, t)
 	}
 	return out, rows.Err()
 }

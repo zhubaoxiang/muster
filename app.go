@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"muster/internal/engine"
+	"muster/internal/export"
 	"muster/internal/guard"
 	"muster/internal/model"
 	"muster/internal/store"
@@ -181,6 +184,64 @@ func (a *App) GetAssets(limit int) ([]model.Asset, error) {
 		limit = 500
 	}
 	return a.store.ListAssets(limit)
+}
+
+// GetChanges 查询资产变更记录（新增 / 内容变化 / 下线）
+func (a *App) GetChanges(limit int) ([]model.AssetChange, error) {
+	if a.store == nil {
+		return nil, fmt.Errorf("存储未初始化")
+	}
+	return a.store.ListChanges(limit)
+}
+
+// GetTasks 查询任务审计列表
+func (a *App) GetTasks() ([]model.TaskMeta, error) {
+	if a.store == nil {
+		return nil, fmt.Errorf("存储未初始化")
+	}
+	return a.store.ListTasks(100)
+}
+
+// ExportAssets 把资产导出为 csv / html 文件，弹出原生保存对话框让用户选路径。
+// assets 由前端传入（当前展示的资产，含「只看本次任务」筛选）。返回实际保存路径；
+// 用户取消对话框时返回空路径且无错误。
+func (a *App) ExportAssets(format string, assets []model.Asset) (string, error) {
+	var data []byte
+	var ext, displayName, pattern string
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "csv":
+		data = export.CSV(assets)
+		ext, displayName, pattern = ".csv", "CSV 文件 (*.csv)", "*.csv"
+	case "html":
+		data = export.HTML(assets)
+		ext, displayName, pattern = ".html", "HTML 文件 (*.html)", "*.html"
+	default:
+		return "", fmt.Errorf("不支持的导出格式 %q（仅支持 csv / html）", format)
+	}
+	if a.ctx == nil {
+		return "", fmt.Errorf("应用未初始化")
+	}
+
+	stamp := time.Now().Format("20060102-150405")
+	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "导出资产清单",
+		DefaultFilename: "muster-assets-" + stamp + ext,
+		Filters:         []runtime.FileFilter{{DisplayName: displayName, Pattern: pattern}},
+	})
+	if err != nil {
+		return "", fmt.Errorf("选择保存位置失败: %w", err)
+	}
+	if path == "" {
+		return "", nil // 用户取消
+	}
+	// 用户改了文件名却没带扩展名时补上，避免产出无后缀文件
+	if !strings.HasSuffix(strings.ToLower(path), ext) {
+		path += ext
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", fmt.Errorf("写入文件失败: %w", err)
+	}
+	return path, nil
 }
 
 // GetSettings 读取设置

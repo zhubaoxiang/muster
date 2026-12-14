@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, isNativeNow, onProgress } from './services/api'
-import type { Asset, Progress, Settings, Theme } from './types'
+import type { Asset, AssetChange, Progress, Settings, TaskMeta, Theme } from './types'
 import logoLight from './assets/logo.png'
 import logoDark from './assets/logo-dark.png'
 
@@ -82,14 +82,54 @@ const stageNames: Record<string, string> = {
 const scanning = ref(false)
 const progress = ref<Progress>({ taskId: '', stage: '', done: 0, total: 0, found: 0, current: '' })
 const assets = ref<Asset[]>([])
-const onlyThisTask = ref(true)
+const tasks = ref<TaskMeta[]>([])
+const changes = ref<AssetChange[]>([])
+const activeTab = ref<'assets' | 'changes' | 'tasks'>('assets')
+const selectedTaskId = ref('') // 空 = 全部任务
+const searchText = ref('')
+const protocolFilter = ref('all')
+const statusFilter = ref('all')
+const sortBy = ref('recent') // recent / host / port
 const errorMsg = ref('')
 const refreshing = ref(false)
 const refreshNote = ref('')
+const exporting = ref('')
+const exportNote = ref('')
+const exportMenuOpen = ref(false)
+const exportWrap = ref<HTMLElement | null>(null)
 
+// 资产筛选：任务 → 关键词 → 协议/状态 → 排序。导出也用这个结果。
 const shownAssets = computed(() => {
-  if (!onlyThisTask.value || !progress.value.taskId) return assets.value
-  return assets.value.filter(a => a.taskId === progress.value.taskId)
+  let list = assets.value
+  if (selectedTaskId.value) {
+    list = list.filter(a => a.taskId === selectedTaskId.value)
+  }
+  const kw = searchText.value.trim().toLowerCase()
+  if (kw) {
+    // 字段可能为 null（历史数据 / 异常接口），统一过一遍 String 再匹配，避免 .toLowerCase 抛错白屏
+    list = list.filter(a => {
+      const hay = [a.host, a.port, a.scheme, a.title, a.server, a.taskId, ...(a.fingerprint || [])]
+        .map(v => String(v ?? '').toLowerCase())
+      return hay.some(v => v.includes(kw))
+    })
+  }
+  if (protocolFilter.value !== 'all') {
+    list = list.filter(a => a.scheme === protocolFilter.value)
+  }
+  if (statusFilter.value !== 'all') {
+    list = list.filter(a => statusFilter.value === 'ok'
+      ? a.scheme === 'tcp' || a.status < 400
+      : a.scheme !== 'tcp' && a.status >= 400)
+  }
+  const out = [...list]
+  if (sortBy.value === 'host') {
+    out.sort((a, b) => a.host.localeCompare(b.host, undefined, { numeric: true }) || a.port - b.port)
+  } else if (sortBy.value === 'port') {
+    out.sort((a, b) => a.port - b.port || a.host.localeCompare(b.host))
+  } else {
+    out.sort((a, b) => (b.lastSeen || '').localeCompare(a.lastSeen || ''))
+  }
+  return out
 })
 
 // 扫描范围预览：让「实际会扫多少」在点开始前就可见
@@ -118,9 +158,7 @@ const scopePreview = computed(() => {
   return { hosts, ports, combos: hosts * ports, fullRange }
 })
 
-const filterHint = computed(() =>
-  onlyThisTask.value ? '只显示最近一次任务发现的资产，取消勾选查看全部历史' : '显示所有任务的资产'
-)
+const changeLabel: Record<string, string> = { added: '新增', changed: '变更', removed: '下线' }
 
 let unsub: (() => void) | null = null
 
@@ -128,6 +166,7 @@ let unsub: (() => void) | null = null
 const isNative = ref(isNativeNow())
 
 onMounted(async () => {
+  document.addEventListener('click', onDocClick)
   const poll = setInterval(() => {
     if (isNativeNow() === isNative.value) return
     isNative.value = isNativeNow()
@@ -138,6 +177,8 @@ onMounted(async () => {
       form.allowPublic = s.allowPublic
     }).catch(() => {})
     refreshAssets()
+    loadTasks()
+    loadChanges()
   }, 500)
   setTimeout(() => clearInterval(poll), 20000)
 
@@ -157,12 +198,19 @@ onMounted(async () => {
     if (p.stage === 'finished' || p.stage === 'summary') {
       scanning.value = false
       refreshAssets()
+      loadTasks()
+      loadChanges()
     }
   })
   refreshAssets()
+  loadTasks()
+  loadChanges()
 })
 
-onUnmounted(() => { unsub?.() })
+onUnmounted(() => {
+  unsub?.()
+  document.removeEventListener('click', onDocClick)
+})
 
 async function saveSettings() {
   settings.value.whitelist = form.targets
@@ -224,6 +272,79 @@ async function refreshAssets() {
     errorMsg.value = `加载资产失败: ${e?.message ?? e}`
   } finally {
     refreshing.value = false
+  }
+}
+
+async function loadTasks() {
+  try {
+    tasks.value = await api.GetTasks()
+    if (!selectedTaskId.value && tasks.value.length) {
+      selectedTaskId.value = tasks.value[0].taskId // 默认聚焦最近一次任务
+    }
+  } catch (e) { /* 任务历史不可用时不影响主流程 */ }
+}
+
+async function loadChanges() {
+  try {
+    changes.value = await api.GetChanges(200)
+  } catch (e) { /* 变更记录不可用时不影响主流程 */ }
+}
+
+function resetFilters() {
+  searchText.value = ''
+  protocolFilter.value = 'all'
+  statusFilter.value = 'all'
+  sortBy.value = 'recent'
+  selectedTaskId.value = ''
+}
+
+function selectTask(id: string) {
+  selectedTaskId.value = id
+  activeTab.value = 'assets'
+}
+
+function switchTab(tab: 'assets' | 'changes' | 'tasks') {
+  activeTab.value = tab
+  if (tab === 'changes') loadChanges()
+  if (tab === 'tasks') loadTasks()
+}
+
+function fmtTime(s: string): string {
+  return s ? s.slice(0, 19).replace('T', ' ') : '—'
+}
+
+function duration(t: TaskMeta): string {
+  if (!t.startedAt || !t.finishedAt) return '进行中'
+  const ms = new Date(t.finishedAt).getTime() - new Date(t.startedAt).getTime()
+  if (!isFinite(ms) || ms < 0) return '—'
+  const sec = Math.round(ms / 1000)
+  return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m${sec % 60}s`
+}
+
+// 导出当前筛选后的资产；真机弹原生保存框，mock 走浏览器下载
+async function exportAssets(format: 'html' | 'csv') {
+  if (!shownAssets.value.length) return
+  exporting.value = format
+  exportNote.value = ''
+  try {
+    const saved = await api.ExportAssets(format, shownAssets.value)
+    exportNote.value = saved ? `已导出 ${shownAssets.value.length} 条：${saved}` : ''
+  } catch (e: any) {
+    errorMsg.value = `导出失败: ${e?.message ?? e}`
+  } finally {
+    exporting.value = ''
+  }
+}
+
+function pickExport(format: 'html' | 'csv') {
+  exportMenuOpen.value = false
+  exportAssets(format)
+}
+
+// 点击下拉外部时关闭菜单
+function onDocClick(e: MouseEvent) {
+  if (exportWrap.value && !exportWrap.value.contains(e.target as Node)) {
+    exportMenuOpen.value = false
   }
 }
 
@@ -323,45 +444,132 @@ function pct(): number {
     </div>
 
     <div class="card grow">
-      <div class="table-header">
-        <h2>资产列表（显示 {{ shownAssets.length }} / 共 {{ assets.length }}）</h2>
-        <label class="check" :title="filterHint">
-          <input type="checkbox" v-model="onlyThisTask" />
-          只看本次任务
-        </label>
+      <div class="tabs">
+        <button :class="{ active: activeTab === 'assets' }" @click="switchTab('assets')">
+          资产列表 <span class="tab-count">{{ assets.length }}</span>
+        </button>
+        <button :class="{ active: activeTab === 'changes' }" @click="switchTab('changes')">
+          变更记录 <span class="tab-count">{{ changes.length }}</span>
+        </button>
+        <button :class="{ active: activeTab === 'tasks' }" @click="switchTab('tasks')">
+          任务历史 <span class="tab-count">{{ tasks.length }}</span>
+        </button>
       </div>
-      <div v-if="onlyThisTask && assets.length > shownAssets.length" class="hint">
-        已按本次任务筛选，另有 {{ assets.length - shownAssets.length }} 条历史资产被隐藏
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>目标</th><th>协议</th><th>状态</th><th>标题</th>
-              <th>Server</th><th>指纹</th><th>最近发现</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="a in shownAssets" :key="a.id">
-              <td class="mono">{{ a.host }}:{{ a.port }}</td>
-              <td>{{ a.scheme }}</td>
-              <td><span v-if="a.scheme === 'tcp'" class="dim">TCP开放</span><span v-else class="status" :class="a.status < 400 ? 'ok' : 'warn'">{{ a.status }}</span></td>
-              <td class="title-cell">{{ a.title || '—' }}</td>
-              <td>{{ a.server || '—' }}</td>
-              <td>
-                <span v-for="f in a.fingerprint" :key="f" class="tag">{{ f }}</span>
-                <span v-if="!a.fingerprint?.length" class="dim">—</span>
-              </td>
-              <td class="dim">{{ a.lastSeen?.slice(0, 19).replace('T', ' ') }}</td>
-            </tr>
-            <tr v-if="!shownAssets.length">
-              <td colspan="7" class="empty">
-                {{ assets.length ? '本次任务无资产（其他任务的资产被筛选隐藏了）' : '暂无资产：目标在默认端口（80/443/8080 等）上没有响应 HTTP 的服务，或网络不可达' }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+
+      <!-- 资产列表 -->
+      <template v-if="activeTab === 'assets'">
+        <div class="filter-bar">
+          <input v-model="searchText" class="search" placeholder="搜索主机 / 端口 / 标题 / 指纹 / 任务ID" />
+          <select v-model="protocolFilter" title="按协议筛选">
+            <option value="all">全部协议</option><option value="http">HTTP</option>
+            <option value="https">HTTPS</option><option value="tcp">TCP</option>
+          </select>
+          <select v-model="statusFilter" title="按状态筛选">
+            <option value="all">全部状态</option><option value="ok">正常</option>
+            <option value="warn">异常 ≥400</option>
+          </select>
+          <select v-model="sortBy" title="排序方式">
+            <option value="recent">最近发现</option><option value="host">按主机</option>
+            <option value="port">按端口</option>
+          </select>
+          <select v-model="selectedTaskId" title="按任务筛选">
+            <option value="">全部任务</option>
+            <option v-for="t in tasks" :key="t.taskId" :value="t.taskId">
+              {{ fmtTime(t.startedAt).slice(5, 11) }} · {{ t.mode === 'deep' ? '深度' : '快速' }} · {{ t.assetsFound }}条
+            </option>
+          </select>
+          <button class="btn ghost btn-sm" @click="resetFilters">重置</button>
+          <div ref="exportWrap" class="export-wrap">
+            <button class="btn ghost btn-sm" :title="`导出当前筛选的 ${shownAssets.length} 条资产`"
+              :disabled="!shownAssets.length || !!exporting" @click="exportMenuOpen = !exportMenuOpen">
+              {{ exporting ? '导出中…' : '导出' }} <span class="caret">▾</span>
+            </button>
+            <div v-if="exportMenuOpen" class="export-menu">
+              <button :disabled="!!exporting" @click="pickExport('html')">
+                HTML 报告<span class="menu-hint">可打印</span>
+              </button>
+              <button :disabled="!!exporting" @click="pickExport('csv')">
+                CSV 表格<span class="menu-hint">Excel 可打开</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="table-summary">
+          显示 {{ shownAssets.length }} / 共 {{ assets.length }} 条
+          <span v-if="exportNote" class="dim">· {{ exportNote }}</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>目标</th><th>协议</th><th>状态</th><th>标题</th>
+                <th>Server</th><th>指纹</th><th>最近发现</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="a in shownAssets" :key="a.id">
+                <td class="mono">{{ a.host }}:{{ a.port }}</td>
+                <td>{{ a.scheme }}</td>
+                <td><span v-if="a.scheme === 'tcp'" class="dim">TCP开放</span><span v-else class="status" :class="a.status < 400 ? 'ok' : 'warn'">{{ a.status }}</span></td>
+                <td class="title-cell">{{ a.title || '—' }}</td>
+                <td>{{ a.server || '—' }}</td>
+                <td>
+                  <span v-for="f in a.fingerprint" :key="f" class="tag">{{ f }}</span>
+                  <span v-if="!a.fingerprint?.length" class="dim">—</span>
+                </td>
+                <td class="dim">{{ fmtTime(a.lastSeen) }}</td>
+              </tr>
+              <tr v-if="!shownAssets.length">
+                <td colspan="7" class="empty">
+                  {{ assets.length ? '没有符合当前筛选条件的资产' : '暂无资产：目标在默认端口（80/443/8080 等）上没有响应 HTTP 的服务，或网络不可达' }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+
+      <!-- 变更记录 -->
+      <template v-else-if="activeTab === 'changes'">
+        <div class="hint">每次探测自动对比上一轮快照，只记录新增、内容变化与下线的资产；被取消的探测不产生记录。</div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>时间</th><th>类型</th><th>资产</th><th>详情</th><th>任务</th></tr></thead>
+            <tbody>
+              <tr v-for="c in changes" :key="c.id">
+                <td class="dim">{{ fmtTime(c.detectedAt) }}</td>
+                <td><span class="change-badge" :class="c.changeType">{{ changeLabel[c.changeType] || c.changeType }}</span></td>
+                <td class="mono">{{ c.host }}:{{ c.port }} <span class="dim">{{ c.scheme }}</span></td>
+                <td>{{ c.detail }}</td>
+                <td class="mono dim">{{ c.taskId }}</td>
+              </tr>
+              <tr v-if="!changes.length"><td colspan="5" class="empty">暂无变更记录——完成两次探测后即可看到资产变化</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+
+      <!-- 任务历史 -->
+      <template v-else>
+        <div class="hint">点击任意任务可回到资产列表并筛选该任务的结果。</div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>开始时间</th><th>模式</th><th>端口数</th><th>存活主机</th><th>开放端口</th><th>资产数</th><th>耗时</th></tr></thead>
+            <tbody>
+              <tr v-for="t in tasks" :key="t.taskId" class="clickable" @click="selectTask(t.taskId)">
+                <td class="mono">{{ fmtTime(t.startedAt) }}</td>
+                <td>{{ t.mode === 'deep' ? '深度' : '快速' }}<span v-if="t.fullRange" class="tag">全端口</span></td>
+                <td>{{ t.portCount }}</td>
+                <td>{{ t.hostsAlive }}</td>
+                <td>{{ t.portsOpen < 0 ? '—' : t.portsOpen }}</td>
+                <td>{{ t.assetsFound }}</td>
+                <td class="dim">{{ duration(t) }}</td>
+              </tr>
+              <tr v-if="!tasks.length"><td colspan="7" class="empty">暂无任务记录</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
     </div>
   </div>
 </template>
@@ -459,6 +667,31 @@ input.num { width: 80px; flex: none; }
 .error { margin-top: 10px; font-size: 13px; color: var(--danger-text); background: var(--danger-bg); border: 1px solid var(--error-border); border-radius: 8px; padding: 8px 12px; }
 .table-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .table-header h2 { margin: 0; }
+.table-actions { display: flex; align-items: center; gap: 8px; }
+.btn.btn-sm { font-size: 12px; padding: 4px 10px; }
+.btn.btn-sm:disabled { opacity: .5; cursor: not-allowed; }
+.export-wrap { position: relative; }
+.caret { font-size: 10px; margin-left: 2px; }
+.export-menu { position: absolute; right: 0; top: calc(100% + 4px); min-width: 152px; padding: 4px; background: var(--card-bg); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.18); z-index: 50; }
+.export-menu button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; font-size: 12px; padding: 7px 10px; border: 0; border-radius: 5px; background: transparent; color: var(--text); cursor: pointer; white-space: nowrap; }
+.export-menu button:hover:not(:disabled) { background: var(--btn-bg); }
+.export-menu button:disabled { opacity: .5; cursor: not-allowed; }
+.menu-hint { color: var(--text-dim); font-size: 11px; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+.tabs button { font-size: 13px; padding: 6px 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-dim); cursor: pointer; }
+.tabs button:hover { color: var(--text); }
+.tabs button.active { color: var(--text); border-bottom-color: var(--brand); font-weight: 600; }
+.tab-count { font-size: 11px; background: var(--btn-bg); border-radius: 999px; padding: 1px 6px; margin-left: 4px; }
+.filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.filter-bar .search { flex: 1; min-width: 180px; }
+.filter-bar select { font-size: 12px; padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); color: var(--text); }
+.table-summary { font-size: 12px; color: var(--text-dim); margin-bottom: 6px; }
+.change-badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; }
+.change-badge.added { background: var(--badge-native-bg); color: var(--badge-native-text); }
+.change-badge.changed { background: var(--badge-mock-bg); color: var(--badge-mock-text); }
+.change-badge.removed { background: var(--danger-bg); color: var(--danger-text); }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--btn-bg); }
 .table-wrap { flex: 1; overflow: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; font-weight: 500; color: var(--text-dim); padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--card-bg); }
