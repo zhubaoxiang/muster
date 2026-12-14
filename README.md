@@ -14,7 +14,14 @@ Wails v2 + Vue 3 + Go 单机桌面应用。探测引擎内嵌同进程，SQLite 
 muster/
 ├── main.go                  # Wails 入口（嵌入 frontend/dist）
 ├── app.go                   # 绑定层：StartScan/StopScan/GetAssets/设置读写（含旧库自动迁移）
-├── wails.json
+├── util.go                  # 通用小工具
+├── wails.json               # Wails 配置（应用名 / 产物名 / 前端命令）
+├── go.mod / go.sum          # Go 依赖（module muster，go 1.26.0）
+├── README.md / LICENSE / .gitignore / .gitattributes
+├── build/                   # 打包资源
+│   ├── appicon.png          # 应用图标（必须入库）
+│   └── windows/             # icon.ico / info.json / wails.exe.manifest（打包必需）
+│       └── bin/             # 编译产物，忽略
 ├── internal/
 │   ├── guard/               # 目标护栏：白名单 + 私网锁定 + 逐 IP 校验（含单测）
 │   ├── engine/              # 流水线：主机发现 → 端口扫描 → Web 探测 → AI 打标 → 批量入库
@@ -26,8 +33,16 @@ muster/
 │   └── model/               # 共享类型
 ├── tools/dbdump/            # 诊断工具：任务审计 + 资产分布 + 设置
 └── frontend/                # Vue 3 + Vite + TS
+    ├── index.html
+    ├── package.json / package-lock.json
+    ├── vite.config.ts / tsconfig.json
+    ├── wailsjs/             # Wails 自动生成的 Go/JS 绑定（入库，供 tsc 与 mock 模式使用）
+    ├── dist/                # 前端构建产物，忽略
     └── src/
         ├── App.vue          # 模式选择 / 扫描范围预览 / 实时进度 / 资产表
+        ├── main.ts          # 应用入口
+        ├── types.ts         # 共享 TS 类型
+        ├── components/      # 拆分出的 UI 组件
         └── services/api.ts  # Wails 绑定检测 + 浏览器 mock（可独立开发 UI）
 ```
 
@@ -51,7 +66,7 @@ muster/
 
 ## 环境要求
 
-- Go 1.22+
+- Go 1.26+（与 `go.mod` 中的 `go 1.26.0` 保持一致）
 - Node 18+
 - Windows 10/11（依赖 WebView2 Runtime，系统自带；老 Win7 不支持）
 - Wails CLI：`go install github.com/wailsapp/wails/v2/cmd/wails@latest`
