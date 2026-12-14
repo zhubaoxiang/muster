@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -255,19 +256,24 @@ type urlParts struct {
 }
 
 func splitURL(raw string) (urlParts, bool) {
-	s := strings.TrimPrefix(strings.TrimPrefix(raw, "https://"), "http://")
-	idx := strings.LastIndex(s, ":")
-	if idx < 0 {
-		return urlParts{host: s, port: 80}, true
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return urlParts{}, false
 	}
-	p := 0
-	for _, c := range s[idx+1:] {
-		if c < '0' || c > '9' {
-			return urlParts{host: strings.TrimSuffix(s, "/"), port: 80}, true
+	port := 80
+	if u.Scheme == "https" {
+		port = 443
+	}
+	if n := u.Port(); n != "" {
+		port = 0
+		for _, c := range n {
+			if c < '0' || c > '9' {
+				return urlParts{}, false
+			}
+			port = port*10 + int(c-'0')
 		}
-		p = p*10 + int(c-'0')
 	}
-	return urlParts{host: s[:idx], port: p}, true
+	return urlParts{host: u.Hostname(), port: port}, true
 }
 
 func schemeOf(url string) string {
