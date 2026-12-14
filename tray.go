@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"strings"
 	"time"
@@ -113,13 +114,38 @@ func (a *App) trayStartScan() {
 	if len(targets) == 0 {
 		return
 	}
+	// 按设置里的默认模式/并发/端口构造请求（托盘没有表单，全部取默认值）
+	mode := settings.DefaultMode
+	if mode != "deep" {
+		mode = "fast"
+	}
+	conc := settings.DefaultConcurrency
+	if conc <= 0 || conc > settings.MaxRate {
+		conc = settings.MaxRate
+	}
 	req := model.ScanRequest{
 		Targets:     targets,
-		Concurrency: settings.MaxRate,
+		Concurrency: conc,
 		AllowPublic: settings.AllowPublic,
-		Mode:        "fast",
+		Mode:        mode,
+	}
+	if mode != "deep" {
+		req.Ports = parsePortList(settings.DefaultPorts)
 	}
 	_, _ = a.StartScan(req)
+}
+
+// onBeforeClose 关闭窗口时的行为：默认最小化到托盘（扫描不中断），
+// 设置里改成「直接退出」时放行关闭，并结束托盘线程避免进程滞留。
+func (a *App) onBeforeClose(ctx context.Context) bool {
+	if a.store != nil {
+		if s, err := a.store.GetSettings(); err == nil && s.CloseToTray {
+			wruntime.WindowHide(ctx)
+			return true
+		}
+	}
+	systray.Quit()
+	return false
 }
 
 // splitTargets 与前端一致：按行切分，去空白，忽略空行与 # 注释行。

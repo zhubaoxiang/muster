@@ -22,9 +22,10 @@ func main() {
 		Height:    860,
 		MinWidth:  1024,
 		MinHeight: 720,
-		// 关闭窗口时只隐藏到托盘，进程继续在后台运行（扫描任务不中断）。
-		// 真正退出走托盘菜单的「退出」，调用 runtime.Quit。
-		HideWindowOnClose: true,
+		// 关闭窗口默认隐藏到托盘（扫描任务不中断），由 App.onBeforeClose 按设置决定
+		// 是隐藏到托盘还是直接退出；真正退出也可走托盘菜单的「退出」。
+		HideWindowOnClose: false,
+		OnBeforeClose:     app.onBeforeClose,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},

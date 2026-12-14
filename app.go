@@ -23,6 +23,7 @@ import (
 type App struct {
 	ctx    context.Context
 	store  *store.Store
+	dbPath string
 	mu     sync.Mutex
 	cancel context.CancelFunc
 }
@@ -40,6 +41,9 @@ func (a *App) startup(ctx context.Context) {
 		return
 	}
 	a.store = st
+	a.dbPath = dbPath
+	// 通知服务初始化失败不影响主流程（任务结束提醒只是增强功能）
+	_ = runtime.InitializeNotifications(ctx)
 	// 按已保存的主题初始化原生窗口标题栏（老库默认 light）
 	if s, err := st.GetSettings(); err == nil {
 		applyNativeTheme(ctx, s.Theme)
@@ -66,6 +70,9 @@ func (a *App) SetTheme(theme string) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if ctx != nil {
+		runtime.CleanupNotifications(ctx)
+	}
 	if a.store != nil {
 		_ = a.store.Close()
 	}
@@ -147,21 +154,62 @@ func (a *App) StartScan(req model.ScanRequest) (string, error) {
 
 	eng := engine.New(g, a.store, settings.MaxRate)
 	go func() {
+		lastFound := 0
+		notified := false
+		notify := func(errMsg string) {
+			if notified {
+				return
+			}
+			notified = true
+			a.notifyScanEnd(taskID, lastFound, errMsg)
+		}
 		defer func() {
 			if r := recover(); r != nil {
+				msg := fmt.Sprintf("%v", r)
 				runtime.EventsEmit(a.ctx, "scan:progress", model.Progress{
-					TaskID: taskID, Stage: "crashed", Error: fmt.Sprintf("%v", r),
+					TaskID: taskID, Stage: "crashed", Error: msg,
 				})
+				notify(msg)
 			}
 			a.mu.Lock()
 			a.cancel = nil
 			a.mu.Unlock()
 		}()
 		eng.Run(ctx, taskID, req, func(p model.Progress) {
+			if p.Found > lastFound {
+				lastFound = p.Found
+			}
 			runtime.EventsEmit(a.ctx, "scan:progress", p)
+			switch p.Stage {
+			case "finished":
+				notify("")
+			case "failed", "crashed":
+				notify(p.Error)
+			}
 		})
 	}()
 	return taskID, nil
+}
+
+// notifyScanEnd 扫描结束后按设置发送系统通知（窗口收起到托盘时也能知道结果）
+func (a *App) notifyScanEnd(taskID string, found int, errMsg string) {
+	if a.ctx == nil {
+		return
+	}
+	if a.store != nil {
+		if s, err := a.store.GetSettings(); err == nil && !s.NotifyOnFinish {
+			return
+		}
+	}
+	title := "扫描完成"
+	body := fmt.Sprintf("共发现 %d 条资产（任务 %s）", found, taskID)
+	if errMsg != "" {
+		title = "扫描中止"
+		body = errMsg
+	}
+	_ = runtime.SendNotification(a.ctx, runtime.NotificationOptions{
+		ID: taskID, Title: title, Body: body,
+	})
 }
 
 // StopScan 停止当前任务
@@ -249,20 +297,16 @@ func (a *App) GetSettings() (model.Settings, error) {
 	if a.store == nil {
 		return model.Settings{}, fmt.Errorf("存储未初始化")
 	}
-	s, err := a.store.GetSettings()
-	if s.MaxRate <= 0 {
-		s.MaxRate = 200
-	}
-	return s, err
+	return a.store.GetSettings()
 }
 
-// SaveSettings 保存设置（白名单 / 公网开关 / 并发硬顶）
+// SaveSettings 保存设置（白名单 / 扫描默认值 / 系统行为），并同步开机启动项
 func (a *App) SaveSettings(s model.Settings) error {
 	if a.store == nil {
 		return fmt.Errorf("存储未初始化")
 	}
-	if s.MaxRate <= 0 || s.MaxRate > 200 {
-		s.MaxRate = 200
+	if err := a.store.SaveSettings(s); err != nil {
+		return err
 	}
-	return a.store.SaveSettings(s)
+	return setAutoStart(s.AutoStart)
 }

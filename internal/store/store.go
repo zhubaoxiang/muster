@@ -434,19 +434,56 @@ func (s *Store) GetSettings() (model.Settings, error) {
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
 		return defaultSettings(), nil
 	}
-	// 兼容老库：theme 缺失时补默认 light
-	if out.Theme != "dark" && out.Theme != "light" {
-		out.Theme = "light"
+	// 兼容老库：新加的开关老设置里没有对应 key，按默认值补齐
+	var present map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &present); err == nil {
+		if _, ok := present["defaultMode"]; !ok {
+			out.DefaultMode = "fast"
+		}
+		if _, ok := present["defaultConcurrency"]; !ok {
+			out.DefaultConcurrency = 50
+		}
+		if _, ok := present["closeToTray"]; !ok {
+			out.CloseToTray = true
+		}
+		if _, ok := present["notifyOnFinish"]; !ok {
+			out.NotifyOnFinish = true
+		}
 	}
+	normalizeSettings(&out)
 	return out, nil
 }
 
 // defaultSettings 新装/老库缺字段时的默认值
 func defaultSettings() model.Settings {
-	return model.Settings{MaxRate: 200, Theme: "light"}
+	return model.Settings{
+		MaxRate: 200, Theme: "light",
+		DefaultMode: "fast", DefaultConcurrency: 50,
+		CloseToTray: true, NotifyOnFinish: true,
+	}
+}
+
+// normalizeSettings 归一化并夹紧非法/越界值，读取与写入共用
+func normalizeSettings(s *model.Settings) {
+	if s.MaxRate <= 0 || s.MaxRate > 200 {
+		s.MaxRate = 200
+	}
+	if s.Theme != "dark" {
+		s.Theme = "light"
+	}
+	if s.DefaultMode != "deep" {
+		s.DefaultMode = "fast"
+	}
+	if s.DefaultConcurrency <= 0 {
+		s.DefaultConcurrency = 50
+	}
+	if s.DefaultConcurrency > s.MaxRate {
+		s.DefaultConcurrency = s.MaxRate
+	}
 }
 
 func (s *Store) SaveSettings(v model.Settings) error {
+	normalizeSettings(&v)
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -454,6 +491,78 @@ func (s *Store) SaveSettings(v model.Settings) error {
 	_, err = s.db.Exec(`INSERT INTO settings(key, value) VALUES ('main', ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, string(raw))
 	return err
+}
+
+// BackupTo 用 VACUUM INTO 生成一致的数据库副本（包含 WAL 中尚未 checkpoint 的数据）。
+func (s *Store) BackupTo(dst string) error {
+	if dir := filepath.Dir(dst); dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("创建备份目录失败: %w", err)
+		}
+	}
+	if fi, err := os.Stat(dst); err == nil {
+		if fi.IsDir() {
+			return fmt.Errorf("备份路径 %s 是文件夹", dst)
+		}
+		if err := os.Remove(dst); err != nil {
+			return fmt.Errorf("覆盖已有备份失败: %w", err)
+		}
+	}
+	// VACUUM INTO 的目标路径不能用参数占位符，需转义单引号后拼接
+	escaped := strings.ReplaceAll(dst, "'", "''")
+	if _, err := s.db.Exec(`VACUUM INTO '` + escaped + `'`); err != nil {
+		return fmt.Errorf("备份数据库失败: %w", err)
+	}
+	return nil
+}
+
+// Cleanup 按选项清理历史数据，返回各项删除条数。
+// 先执行「清理已下线资产」再按时间删变更记录，否则会丢失判定下线所需的最后一条变更。
+func (s *Store) Cleanup(opts model.CleanupOptions) (model.CleanupResult, error) {
+	var res model.CleanupResult
+	tx, err := s.db.Begin()
+	if err != nil {
+		return res, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if opts.RemoveOffline {
+		r, err := tx.Exec(`DELETE FROM assets WHERE EXISTS (
+			SELECT 1 FROM asset_changes c
+			WHERE c.host = assets.host AND c.port = assets.port AND c.scheme = assets.scheme
+			  AND c.change_type = 'removed'
+			  AND c.id = (SELECT MAX(c2.id) FROM asset_changes c2
+			              WHERE c2.host = c.host AND c2.port = c.port AND c2.scheme = c.scheme)
+		)`)
+		if err != nil {
+			return res, fmt.Errorf("清理已下线资产失败: %w", err)
+		}
+		if n, _ := r.RowsAffected(); n > 0 {
+			res.OfflineAssets = int(n)
+		}
+	}
+
+	if opts.OlderThanDays > 0 {
+		cutoff := time.Now().AddDate(0, 0, -opts.OlderThanDays).Format(time.RFC3339)
+		r, err := tx.Exec(`DELETE FROM tasks WHERE started_at < ?`, cutoff)
+		if err != nil {
+			return res, fmt.Errorf("清理任务历史失败: %w", err)
+		}
+		if n, _ := r.RowsAffected(); n > 0 {
+			res.Tasks = int(n)
+		}
+		// 每个资产保留最新一条变更记录：它标记该资产当前状态（例如最后一条是 removed
+		// 表示已下线），删掉会导致后续无法判断哪些资产已下线，因此过期行只清非最新记录。
+		r, err = tx.Exec(`DELETE FROM asset_changes WHERE detected_at < ?
+			AND id NOT IN (SELECT MAX(id) FROM asset_changes GROUP BY host, port, scheme)`, cutoff)
+		if err != nil {
+			return res, fmt.Errorf("清理变更记录失败: %w", err)
+		}
+		if n, _ := r.RowsAffected(); n > 0 {
+			res.Changes = int(n)
+		}
+	}
+	return res, tx.Commit()
 }
 
 func (s *Store) Close() error { return s.db.Close() }

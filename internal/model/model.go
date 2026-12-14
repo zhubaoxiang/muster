@@ -72,12 +72,41 @@ type ImportResult struct {
 	Skipped []string `json:"skipped"` // 无法识别的行（最多列出前 20 条）
 }
 
-// Settings 持久化配置（白名单等）
+// Settings 持久化配置（白名单、扫描默认值、系统行为等）
 type Settings struct {
-	Whitelist   string `json:"whitelist"`   // 换行分隔的目标列表
+	Whitelist   string `json:"whitelist"`   // 换行分隔的目标列表（托盘扫描也用它）
 	AllowPublic bool   `json:"allowPublic"` // 公网解锁开关
 	MaxRate     int    `json:"maxRate"`     // 全局并发硬顶
 	Theme       string `json:"theme"`       // 界面主题：light / dark，空值按 light 处理（兼容老库）
+
+	// 扫描默认值：启动时与托盘扫描使用
+	DefaultMode        string `json:"defaultMode"`        // fast / deep
+	DefaultConcurrency int    `json:"defaultConcurrency"` // 表单默认并发，不超过 MaxRate
+	DefaultPorts       string `json:"defaultPorts"`       // 快速模式默认端口，空则用内置默认集
+
+	// 系统行为
+	CloseToTray    bool `json:"closeToTray"`    // 关闭窗口时最小化到托盘（false = 直接退出）
+	NotifyOnFinish bool `json:"notifyOnFinish"` // 扫描结束发送系统通知
+	AutoStart      bool `json:"autoStart"`      // 开机自动启动
+}
+
+// DataInfo 数据库位置与大小（设置页展示与备份用）
+type DataInfo struct {
+	Path      string `json:"path"`
+	SizeBytes int64  `json:"sizeBytes"`
+}
+
+// CleanupOptions 历史数据清理选项
+type CleanupOptions struct {
+	OlderThanDays int  `json:"olderThanDays"` // >0 时清理更早的任务与变更记录
+	RemoveOffline bool `json:"removeOffline"` // 清理已判定下线（最后变更为 removed）的资产
+}
+
+// CleanupResult 清理结果统计
+type CleanupResult struct {
+	Tasks         int `json:"tasks"`
+	Changes       int `json:"changes"`
+	OfflineAssets int `json:"offlineAssets"`
 }
 
 // DefaultPorts 首期 Web 探测默认端口集
