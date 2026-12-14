@@ -66,18 +66,31 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 	}()
 
 	hosts, err := e.guard.TargetIPs()
-	if err != nil || len(hosts) == 0 {
+	if err != nil {
+		emit(model.Progress{TaskID: taskID, Stage: "failed", Error: err.Error()})
+		return
+	}
+	if len(hosts) == 0 {
 		emit(model.Progress{TaskID: taskID, Stage: "failed", Error: "无可探测目标"})
 		return
 	}
 
-	// 域名收敛为 IP，保证逐 IP 过护栏；解析失败的域名跳过并上报
+	// 域名收敛为 IP，保证逐 IP 过护栏；解析失败的域名跳过并上报。
+	// 域名解析结果可能与显式目标重复，这里统一去重，避免同一主机被扫两遍。
 	var resolved []string
+	resolvedSeen := map[string]bool{}
+	addResolved := func(h string) {
+		if resolvedSeen[h] {
+			return
+		}
+		resolvedSeen[h] = true
+		resolved = append(resolved, h)
+	}
 	skipped := 0
 	for _, h := range hosts {
 		if ip := net.ParseIP(h); ip != nil {
 			if e.guard.CheckIP(ip) {
-				resolved = append(resolved, h)
+				addResolved(h)
 			}
 			continue
 		}
@@ -88,7 +101,7 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 		}
 		for _, ip := range ips {
 			if e.guard.CheckIP(ip) {
-				resolved = append(resolved, ip.String())
+				addResolved(ip.String())
 			}
 		}
 	}

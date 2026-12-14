@@ -5,33 +5,42 @@
 //   - 设置里的白名单条目：无条件入列（它们就是白名单本身）
 //   - 本次请求的目标：必须能被「私网范围 + 白名单」吸收，否则拒绝
 //   - 公网探测 = 设置解锁 且 请求解锁，两者缺一不可
+//
+// 目标书写形式由 internal/targets 统一解析：单 IP / CIDR（含子网掩码写法）/
+// IP 范围 / 域名，白名单与请求目标支持同一套写法。
 package guard
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
 	"strings"
 
 	"muster/internal/model"
+	"muster/internal/targets"
 )
 
 // Guard 探测目标护栏
 type Guard struct {
-	nets        []*net.IPNet // 允许的网段
-	singles     []net.IP     // 允许的单个 IP
-	domains     []string     // 允许的域名（运行时解析后逐 IP 校验）
-	allowPublic bool         // 公网解锁开关（设置解锁 && 请求解锁）
+	targets     []targets.Target // 允许的目标（白名单 + 本次请求）
+	resolvedIPs []net.IP         // 域名解析出的 IP，仅用于公网模式放行（不重复作为扫描目标）
+	seen        map[string]bool  // 目标去重：白名单与请求目标常是同一份，重复入列会重复扫描
+	allowPublic bool             // 公网解锁开关（设置解锁 && 请求解锁）
 }
 
 // New 构造护栏。settings.Whitelist 里的条目无条件加入白名单。
 func New(s model.Settings, requestAllowPublic bool) (*Guard, error) {
-	g := &Guard{allowPublic: s.AllowPublic && requestAllowPublic}
+	g := &Guard{allowPublic: s.AllowPublic && requestAllowPublic, seen: map[string]bool{}}
 	for _, line := range strings.Split(s.Whitelist, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if err := g.addOne(line, true); err != nil {
+		t, err := targets.Parse(line)
+		if err != nil {
+			return nil, fmt.Errorf("白名单条目 %q 无效: %w", line, err)
+		}
+		if err := g.add(t, true); err != nil {
 			return nil, fmt.Errorf("白名单条目 %q 无效: %w", line, err)
 		}
 	}
@@ -39,56 +48,66 @@ func New(s model.Settings, requestAllowPublic bool) (*Guard, error) {
 }
 
 // AddTargets 把本次请求的目标并入护栏（必须被私网/已有白名单吸收）。
-func (g *Guard) AddTargets(targets []string) error {
-	for _, t := range targets {
-		t = strings.TrimSpace(t)
-		if t == "" {
+func (g *Guard) AddTargets(list []string) error {
+	for _, raw := range list {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
 			continue
 		}
-		if err := g.addOne(t, false); err != nil {
+		t, err := targets.Parse(raw)
+		if err != nil {
+			return fmt.Errorf("目标 %q 无效: %w", raw, err)
+		}
+		if err := g.add(t, false); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// addOne 解析单个目标。trusted=true 表示来自白名单设置，直接入列。
-func (g *Guard) addOne(t string, trusted bool) error {
-	if strings.Contains(t, "/") {
-		_, ipnet, err := net.ParseCIDR(t)
-		if err != nil {
-			return fmt.Errorf("CIDR 格式错误")
-		}
-		if !trusted && !g.ipAllowed(ipnet.IP) && !g.ipAllowed(widest(ipnet)) {
-			return g.reject(t)
-		}
-		g.nets = append(g.nets, ipnet)
+// add 入列并校验。trusted=true 表示来自白名单设置，直接入列。
+func (g *Guard) add(t targets.Target, trusted bool) error {
+	// 同一目标重复出现直接跳过：前端会把目标同时存进白名单并作为请求目标提交，
+	// 不去重会导致每个目标被扫描两遍、统计数字翻倍。
+	key := t.Kind.String() + "\x00" + t.Text
+	if g.seen == nil {
+		g.seen = map[string]bool{}
+	}
+	if g.seen[key] {
 		return nil
 	}
-	if ip := net.ParseIP(t); ip != nil {
-		if !trusted && !g.ipAllowed(ip) {
-			return g.reject(t)
-		}
-		g.singles = append(g.singles, ip)
-		return nil
-	}
-	if !validDomain(t) {
-		return fmt.Errorf("不是合法的 IP/CIDR/域名")
-	}
-	d := strings.ToLower(t)
 	if !trusted {
-		// 请求里的域名：解析后所有 IP 都必须通过（私网模式查私网，公网模式查白名单网段）
-		ips, err := net.LookupIP(d)
-		if err != nil {
-			return fmt.Errorf("域名 %s 解析失败：请求中的域名必须当前可解析", d)
-		}
-		for _, ip := range ips {
-			if !g.ipAllowed(ip) {
-				return g.reject(d)
+		switch t.Kind {
+		case targets.KindIP:
+			if !g.ipAllowed(t.IP) {
+				return g.reject(t.Text)
 			}
+		case targets.KindCIDR:
+			// 网段首尾都要在允许范围内（公网模式要求整个网段被白名单覆盖）
+			if !g.ipAllowed(t.Net.IP) || !g.ipAllowed(lastIP(t.Net)) {
+				return g.reject(t.Text)
+			}
+		case targets.KindRange:
+			if !g.ipAllowed(t.From) || !g.ipAllowed(t.To) {
+				return g.reject(t.Text)
+			}
+		case targets.KindDomain:
+			// 请求里的域名：解析后所有 IP 都必须通过（私网模式查私网，公网模式查白名单网段）
+			ips, err := net.LookupIP(t.Domain)
+			if err != nil {
+				return fmt.Errorf("域名 %s 解析失败：请求中的域名必须当前可解析", t.Domain)
+			}
+			for _, ip := range ips {
+				if !g.ipAllowed(ip) {
+					return g.reject(t.Domain)
+				}
+			}
+			// 解析结果单独留档：公网模式下引擎逐 IP 调 CheckIP 才能放行
+			g.resolvedIPs = append(g.resolvedIPs, ips...)
 		}
 	}
-	g.domains = append(g.domains, d)
+	g.seen[key] = true
+	g.targets = append(g.targets, t)
 	return nil
 }
 
@@ -102,8 +121,11 @@ func (g *Guard) CheckHost(host string) bool {
 	if ip := net.ParseIP(host); ip != nil {
 		return g.ipAllowed(ip)
 	}
-	for _, d := range g.domains {
-		if host == d || strings.HasSuffix(host, "."+d) {
+	for _, t := range g.targets {
+		if t.Kind != targets.KindDomain {
+			continue
+		}
+		if host == t.Domain || strings.HasSuffix(host, "."+t.Domain) {
 			return true // 入列时已验证
 		}
 	}
@@ -120,13 +142,29 @@ func (g *Guard) ipAllowed(ip net.IP) bool {
 	if !g.allowPublic {
 		return false
 	}
-	for _, n := range g.nets {
-		if n.Contains(ip) {
-			return true
+	return g.covered(ip)
+}
+
+// covered 判断 IP 是否落在已入列的目标 / 白名单内（单 IP、网段、范围）。
+func (g *Guard) covered(ip net.IP) bool {
+	for _, t := range g.targets {
+		switch t.Kind {
+		case targets.KindIP:
+			if t.IP.Equal(ip) {
+				return true
+			}
+		case targets.KindCIDR:
+			if t.Net.Contains(ip) {
+				return true
+			}
+		case targets.KindRange:
+			if inRange(t.From, t.To, ip) {
+				return true
+			}
 		}
 	}
-	for _, s := range g.singles {
-		if s.Equal(ip) {
+	for _, e := range g.resolvedIPs {
+		if e.Equal(ip) {
 			return true
 		}
 	}
@@ -165,43 +203,70 @@ func (g *Guard) reject(t string) error {
 	return fmt.Errorf("目标 %q 不在白名单内", t)
 }
 
-// Count 可用目标数量（网段算 1）
+// Count 可用目标数量（网段 / 范围算 1 条）
 func (g *Guard) Count() int {
-	return len(g.nets) + len(g.singles) + len(g.domains)
+	return len(g.targets)
 }
 
-// TargetIPs 展开所有目标为待探测的 host 列表（域名保持原样，解析在引擎做）。
-// 大网段不展开为逐 IP，返回 CIDR 由端口扫描阶段处理；首期 Web 探测
-// 只支持单 IP 与域名，大网段留给二期 naabu。
+// TargetIPs 展开所有目标为待探测的 host 列表：单 IP 原样、域名保持原样（解析在引擎做）、
+// CIDR 与 IP 范围逐个展开为具体 IP。展开总量超过 targets.MaxHosts 时报错，
+// 避免用户误填大网段把内网打爆。
 func (g *Guard) TargetIPs() ([]string, error) {
-	var out []string
-	for _, s := range g.singles {
-		out = append(out, s.String())
+	out := make([]string, 0, len(g.targets))
+	// 重叠目标（如 192.168.1.0/24 与 192.168.1.10、相邻范围）展开后也要去重
+	dup := map[string]bool{}
+	appendUnique := func(hosts ...string) {
+		for _, h := range hosts {
+			if dup[h] {
+				continue
+			}
+			dup[h] = true
+			out = append(out, h)
+		}
 	}
-	for _, d := range g.domains {
-		out = append(out, d)
+	for _, t := range g.targets {
+		if t.Kind == targets.KindDomain {
+			appendUnique(t.Domain)
+			continue
+		}
+		if len(out)+int(t.HostCount()) > targets.MaxHosts {
+			return nil, fmt.Errorf("目标 %s 展开后主机总数超过单次上限 %d，请拆分为更小的网段分批扫描", t.Text, targets.MaxHosts)
+		}
+		ips, err := t.Expand(targets.MaxHosts)
+		if err != nil {
+			return nil, err
+		}
+		appendUnique(ips...)
 	}
 	return out, nil
 }
 
-func validDomain(s string) bool {
-	if len(s) == 0 || len(s) > 253 || !strings.Contains(s, ".") {
-		return false
-	}
-	for _, part := range strings.Split(s, ".") {
-		if part == "" || len(part) > 63 {
-			return false
+// lastIP 返回网段的最后一个地址（用于检查整个网段是否被允许）
+func lastIP(n *net.IPNet) net.IP {
+	if v4 := n.IP.To4(); v4 != nil {
+		mask := n.Mask
+		if len(mask) == 16 {
+			mask = mask[12:]
 		}
-		for _, r := range part {
-			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
-				return false
-			}
+		out := make(net.IP, 4)
+		for i := 0; i < 4; i++ {
+			out[i] = v4[i] | ^mask[i]
 		}
+		return out
 	}
-	return true
+	out := make(net.IP, len(n.IP))
+	for i := range n.IP {
+		out[i] = n.IP[i] | ^n.Mask[i]
+	}
+	return out
 }
 
-// widest 返回 CIDR 网段的起始 IP（用于网段归属的宽松判断）
-func widest(n *net.IPNet) net.IP {
-	return n.IP
+// inRange 判断 IP 是否在 [from, to] 区间内（IPv4）
+func inRange(from, to, ip net.IP) bool {
+	f, t, x := from.To4(), to.To4(), ip.To4()
+	if f == nil || t == nil || x == nil {
+		return false
+	}
+	v := binary.BigEndian.Uint32(x)
+	return v >= binary.BigEndian.Uint32(f) && v <= binary.BigEndian.Uint32(t)
 }

@@ -64,6 +64,14 @@ type TaskMeta struct {
 	FinishedAt  time.Time `json:"finishedAt"`
 }
 
+// ImportResult 目标范围文件导入结果
+type ImportResult struct {
+	File    string   `json:"file"`    // 文件名（不含路径，仅用于回显）
+	Targets []string `json:"targets"` // 解析并去重后的目标（归一化书写形式）
+	Total   int      `json:"total"`   // 有效目标条数
+	Skipped []string `json:"skipped"` // 无法识别的行（最多列出前 20 条）
+}
+
 // Settings 持久化配置（白名单等）
 type Settings struct {
 	Whitelist   string `json:"whitelist"`   // 换行分隔的目标列表
