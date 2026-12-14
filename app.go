@@ -41,6 +41,8 @@ func (a *App) startup(ctx context.Context) {
 	if s, err := st.GetSettings(); err == nil {
 		applyNativeTheme(ctx, s.Theme)
 	}
+	// 启动系统托盘（异步，独立于 Wails 主窗口消息循环）
+	a.startTray()
 }
 
 // applyNativeTheme 切换系统标题栏明暗主题（仅影响原生窗口边框/标题栏，不影响 WebView 内容）
