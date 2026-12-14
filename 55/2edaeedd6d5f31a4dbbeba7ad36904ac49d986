@@ -1,0 +1,40 @@
+app.go
+  h_42200a7b44d727 8,10,15,189-246
+frontend/src/App.vue
+  h_42200a7b44d727 4,85-92,96-99,101,103-132,161,169,180-181,201-202,206-207,210-213,278-350,447-456,458-572,670-694
+frontend/src/main.ts
+  h_42200a7b44d727 4-37
+frontend/src/services/api.ts
+  h_42200a7b44d727 1,8-10,39-101,139-160,168-182,194-198,210-222
+frontend/src/types.ts
+  h_42200a7b44d727 35-59
+frontend/wailsjs/go/main/App.d.ts
+  h_42200a7b44d727 5-6,9-10,13-14
+frontend/wailsjs/go/main/App.js
+  h_42200a7b44d727 5-8,13-16,21-24
+frontend/wailsjs/go/models.ts
+  h_42200a7b44d727 55-99,140-187
+internal/engine/engine.go
+  h_42200a7b44d727 103-112,142-150,227
+internal/export/export.go
+  h_42200a7b44d727 1-145
+internal/export/export_test.go
+  h_42200a7b44d727 1-92
+internal/model/model.go
+  h_42200a7b44d727 30-42
+internal/store/store.go
+  h_42200a7b44d727 10-11,73-96,155-157,167-169,177-389
+internal/store/store_changes_test.go
+  h_42200a7b44d727 1-151
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "552edaeedd6d5f31a4dbbeba7ad36904ac49d986",
+  "prompts": {},
+  "humans": {
+    "h_42200a7b44d727": {
+      "author": "zhubaoxiang <31495734+zhubaoxiang@users.noreply.github.com>"
+    }
+  }
+}
