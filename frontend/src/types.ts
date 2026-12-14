@@ -59,9 +59,41 @@ export interface TaskMeta {
 
 export type Theme = 'light' | 'dark'
 
+// 目标范围文件（txt / csv）导入结果
+export interface ImportResult {
+  file: string
+  targets: string[]
+  total: number
+  skipped: string[]
+}
+
 export interface Settings {
   whitelist: string
   allowPublic: boolean
   maxRate: number
   theme: Theme
+  defaultMode: 'fast' | 'deep'
+  defaultConcurrency: number
+  defaultPorts: string
+  closeToTray: boolean
+  notifyOnFinish: boolean
+  autoStart: boolean
+}
+
+// 数据库位置与大小（设置页展示）
+export interface DataInfo {
+  path: string
+  sizeBytes: number
+}
+
+// 历史数据清理选项与结果
+export interface CleanupOptions {
+  olderThanDays: number
+  removeOffline: boolean
+}
+
+export interface CleanupResult {
+  tasks: number
+  changes: number
+  offlineAssets: number
 }

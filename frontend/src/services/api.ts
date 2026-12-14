@@ -1,4 +1,4 @@
-import type { Asset, AssetChange, Progress, ScanRequest, Settings, TaskMeta, Theme } from '../types'
+import type { Asset, AssetChange, CleanupOptions, CleanupResult, DataInfo, ImportResult, Progress, ScanRequest, Settings, TaskMeta, Theme } from '../types'
 
 // Go 侧 Wails 绑定接口（wails build/dev 时由 wailsjs 自动生成）
 type GoApp = {
@@ -8,9 +8,14 @@ type GoApp = {
   GetChanges(limit: number): Promise<AssetChange[]>
   GetTasks(): Promise<TaskMeta[]>
   ExportAssets(format: string, assets: Asset[]): Promise<string>
+  ImportTargets(): Promise<ImportResult>
   GetSettings(): Promise<Settings>
   SaveSettings(s: Settings): Promise<void>
   SetTheme(theme: Theme): Promise<void>
+  GetDataInfo(): Promise<DataInfo>
+  OpenDataDir(): Promise<void>
+  BackupDatabase(): Promise<string>
+  CleanupData(opts: CleanupOptions): Promise<CleanupResult>
 }
 
 declare global {
@@ -158,11 +163,27 @@ const mockApp: GoApp = {
     setTimeout(() => URL.revokeObjectURL(url), 1000)
     return filename
   },
+  async ImportTargets(): Promise<ImportResult> {
+    // 浏览器演示模式用隐藏的 <input type=file> 读取，见 App.vue onMockFile
+    return { file: '', targets: [], total: 0, skipped: [] }
+  },
   async GetSettings(): Promise<Settings> {
-    return { whitelist: '', allowPublic: false, maxRate: 200, theme: 'light' }
+    return {
+      whitelist: '', allowPublic: false, maxRate: 200, theme: 'light',
+      defaultMode: 'fast', defaultConcurrency: 50, defaultPorts: '',
+      closeToTray: true, notifyOnFinish: true, autoStart: false
+    }
   },
   async SaveSettings(s: Settings): Promise<void> {},
-  async SetTheme(theme: Theme): Promise<void> {}
+  async SetTheme(theme: Theme): Promise<void> {},
+  async GetDataInfo(): Promise<DataInfo> {
+    return { path: '(浏览器演示模式无本地数据库)', sizeBytes: 0 }
+  },
+  async OpenDataDir(): Promise<void> {},
+  async BackupDatabase(): Promise<string> { return '' },
+  async CleanupData(opts: CleanupOptions): Promise<CleanupResult> {
+    return { tasks: 0, changes: 0, offlineAssets: 0 }
+  }
 }
 
 // mock 演示数据：浏览器模式下也能看到变更记录与任务历史视图
@@ -221,6 +242,10 @@ export const api: GoApp = {
     const a = nativeApp()
     return a ? a.ExportAssets(format, assets) : mockApp.ExportAssets(format, assets)
   },
+  ImportTargets() {
+    const a = nativeApp()
+    return a ? a.ImportTargets() : mockApp.ImportTargets()
+  },
   GetSettings() {
     const a = nativeApp()
     return a ? a.GetSettings() : mockApp.GetSettings()
@@ -232,6 +257,22 @@ export const api: GoApp = {
   SetTheme(theme) {
     const a = nativeApp()
     return a ? a.SetTheme(theme) : mockApp.SetTheme(theme)
+  },
+  GetDataInfo() {
+    const a = nativeApp()
+    return a ? a.GetDataInfo() : mockApp.GetDataInfo()
+  },
+  OpenDataDir() {
+    const a = nativeApp()
+    return a ? a.OpenDataDir() : mockApp.OpenDataDir()
+  },
+  BackupDatabase() {
+    const a = nativeApp()
+    return a ? a.BackupDatabase() : mockApp.BackupDatabase()
+  },
+  CleanupData(opts) {
+    const a = nativeApp()
+    return a ? a.CleanupData(opts) : mockApp.CleanupData(opts)
   }
 }
 

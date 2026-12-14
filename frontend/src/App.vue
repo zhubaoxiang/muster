@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, isNativeNow, onProgress } from './services/api'
-import type { Asset, AssetChange, Progress, Settings, TaskMeta, Theme } from './types'
+import type { Asset, AssetChange, DataInfo, Progress, Settings, TaskMeta, Theme } from './types'
+import InfoTip from './components/InfoTip.vue'
 import logoLight from './assets/logo.png'
-import logoDark from './assets/logo-dark.png'
 
-const settings = ref<Settings>({ whitelist: '', allowPublic: false, maxRate: 200, theme: 'light' })
+const defaultSettings: Settings = {
+  whitelist: '', allowPublic: false, maxRate: 200, theme: 'light',
+  defaultMode: 'fast', defaultConcurrency: 50, defaultPorts: '',
+  closeToTray: true, notifyOnFinish: true, autoStart: false
+}
+const settings = ref<Settings>({ ...defaultSettings })
 const showSettings = ref(true)
+const showSettingsModal = ref(false)
 const theme = ref<Theme>('light')
-// 顶栏 logo 随主题切换：浅色主题用深色图形，深色主题用亮色图形
-const logoUrl = computed(() => theme.value === 'dark' ? logoDark : logoLight)
 
 // 应用主题到根节点 data-theme（CSS 变量据此切换）+ 原生标题栏
 function applyTheme(t: Theme) {
@@ -17,18 +21,6 @@ function applyTheme(t: Theme) {
   document.documentElement.setAttribute('data-theme', t)
   try { localStorage.setItem('muster-theme', t) } catch (e) {}
   api.SetTheme(t).catch(() => {})
-}
-
-// 切换主题并持久化（不覆盖其他设置项）
-async function toggleTheme() {
-  const next: Theme = theme.value === 'dark' ? 'light' : 'dark'
-  applyTheme(next)
-  settings.value.theme = next
-  try {
-    await api.SaveSettings(settings.value)
-  } catch (e) {
-    errorMsg.value = `保存主题失败: ${e}`
-  }
 }
 
 // 首次加载设置后应用已保存主题
@@ -44,6 +36,109 @@ const form = reactive({
   mode: 'fast' as 'fast' | 'deep',
   fullRange: false
 })
+
+// 设置弹框草稿：打开弹框时从已保存设置复制，点「保存设置」才落盘
+const draft = reactive<Settings>({ ...defaultSettings })
+const savingSettings = ref(false)
+const settingsError = ref('')
+const dataInfo = ref<DataInfo | null>(null)
+const dataNote = ref('')
+const dataBusy = ref('')
+const cleanupDays = ref(30)
+const cleanupOffline = ref(true)
+
+// 把设置里的扫描默认值填进表单（启动时与保存设置后调用）
+function applySettingsDefaults(s: Settings) {
+  form.mode = s.defaultMode === 'deep' ? 'deep' : 'fast'
+  const cap = s.maxRate > 0 ? s.maxRate : 200
+  form.concurrency = Math.min(Math.max(1, s.defaultConcurrency || 50), cap)
+  form.ports = s.defaultPorts || ''
+}
+
+async function loadDataInfo() {
+  try {
+    dataInfo.value = await api.GetDataInfo()
+  } catch (e) {
+    dataInfo.value = null
+  }
+}
+
+async function openSettingsModal() {
+  try {
+    settings.value = { ...defaultSettings, ...(await api.GetSettings()) }
+  } catch (e) { /* 读取失败时用当前值 */ }
+  Object.assign(draft, settings.value)
+  settingsError.value = ''
+  dataNote.value = ''
+  showSettingsModal.value = true
+  loadDataInfo()
+}
+
+async function saveSettingsModal() {
+  settingsError.value = ''
+  const next: Settings = { ...draft }
+  next.maxRate = Math.min(200, Math.max(1, Number(next.maxRate) || 200))
+  next.defaultConcurrency = Math.min(next.maxRate, Math.max(1, Number(next.defaultConcurrency) || 50))
+  next.defaultMode = next.defaultMode === 'deep' ? 'deep' : 'fast'
+  next.theme = next.theme === 'dark' ? 'dark' : 'light'
+  savingSettings.value = true
+  try {
+    const prev = settings.value
+    await api.SaveSettings(next)
+    settings.value = { ...next }
+    applyTheme(next.theme)
+    form.mode = next.defaultMode
+    form.concurrency = next.defaultConcurrency
+    if (prev.defaultPorts !== next.defaultPorts) form.ports = next.defaultPorts
+    showSettingsModal.value = false
+  } catch (e: any) {
+    settingsError.value = `保存设置失败: ${e?.message ?? e}`
+  } finally {
+    savingSettings.value = false
+  }
+}
+
+function fmtBytes(n: number): string {
+  if (!n) return '0 B'
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / 1024 / 1024).toFixed(2)} MB`
+}
+
+async function openDataDir() {
+  try {
+    await api.OpenDataDir()
+  } catch (e: any) {
+    dataNote.value = `打开目录失败: ${e?.message ?? e}`
+  }
+}
+
+async function backupDatabase() {
+  dataNote.value = ''
+  dataBusy.value = 'backup'
+  try {
+    const saved = await api.BackupDatabase()
+    if (saved) dataNote.value = `已备份到：${saved}`
+  } catch (e: any) {
+    dataNote.value = `备份失败: ${e?.message ?? e}`
+  } finally {
+    dataBusy.value = ''
+  }
+}
+
+async function cleanupData() {
+  dataNote.value = ''
+  dataBusy.value = 'cleanup'
+  try {
+    const r = await api.CleanupData({ olderThanDays: cleanupDays.value, removeOffline: cleanupOffline.value })
+    dataNote.value = `已清理：任务 ${r.tasks} 条 · 变更 ${r.changes} 条 · 下线资产 ${r.offlineAssets} 条`
+    await Promise.all([refreshAssets(), loadTasks(), loadChanges()])
+  } catch (e: any) {
+    dataNote.value = `清理失败: ${e?.message ?? e}`
+  } finally {
+    dataBusy.value = ''
+  }
+}
 
 // 端口解析：支持单个端口、范围（8000-8100）、全端口关键字（all / 1-65535）
 function parsePorts(text: string): { ports: number[]; fullRange: boolean } {
@@ -97,6 +192,10 @@ const exporting = ref('')
 const exportNote = ref('')
 const exportMenuOpen = ref(false)
 const exportWrap = ref<HTMLElement | null>(null)
+const importing = ref(false)
+const importNote = ref('')
+const importSkipped = ref<string[]>([])
+const fileInputRef = ref<HTMLInputElement | null>(null)
 
 // 资产筛选：任务 → 关键词 → 协议/状态 → 排序。导出也用这个结果。
 const shownAssets = computed(() => {
@@ -132,33 +231,98 @@ const shownAssets = computed(() => {
   return out
 })
 
-// 扫描范围预览：让「实际会扫多少」在点开始前就可见
-const scopePreview = computed(() => {
-  const lines = form.targets.split('\n').map(t => t.trim()).filter(t => t && !t.startsWith('#'))
-  let hosts = 0
-  for (const l of lines) {
-    const m = l.match(/\/(\d{1,2})$/)
-    if (m) {
-      const bits = Number(m[1])
-      hosts += bits >= 16 ? Math.pow(2, 32 - bits) : 1
-    } else {
-      hosts += 1
+// 单行内按逗号 / 分号 / 空白切分为多个目标（也兼容把 CSV 内容直接粘进输入框）
+function splitTargetFields(line: string): string[] {
+  return line.split(/[\s,;，；　、]+/).map(t => t.trim()).filter(Boolean)
+}
+
+// 取文本里的全部目标：去 # 注释、去空行、拆分同行多列
+function targetTokens(text: string): string[] {
+  const out: string[] = []
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw
+    const hash = line.indexOf('#')
+    if (hash >= 0) line = line.slice(0, hash)
+    for (const t of splitTargetFields(line)) out.push(t)
+  }
+  return out
+}
+
+// IPv4 点分十进制 → 32 位整数（非法返回 null）
+function ipToInt(s: string): number | null {
+  const parts = s.split('.')
+  if (parts.length !== 4) return null
+  let n = 0
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null
+    const v = Number(p)
+    if (v > 255) return null
+    n = n * 256 + v
+  }
+  return n
+}
+
+// 单个目标的主机数（口径与 Go 侧 internal/targets.HostCount 保持一致）
+function hostCountOf(t: string): number {
+  if (t.includes('/')) {
+    const [ip, mask] = t.split('/')
+    if (ipToInt(ip) != null) {
+      if (/^\d{1,2}$/.test(mask)) {
+        const bits = Number(mask)
+        if (bits >= 0 && bits <= 32) return Math.pow(2, 32 - bits)
+      }
+      const m = ipToInt(mask)
+      if (m != null) {
+        // 子网掩码写法：数连续的 1 个数（与 Go 侧 net.IPMask.Size 行为一致）
+        let ones = 0
+        for (let i = 31; i >= 0; i--) {
+          if (Math.floor(m / Math.pow(2, i)) % 2 === 1) ones++
+          else break
+        }
+        return Math.pow(2, 32 - ones)
+      }
+    }
+    return 1
+  }
+  const norm = t.replace(/[~～–—]/g, '-')
+  if (norm.includes('-')) {
+    const parts = norm.split('-')
+    if (parts.length === 2) {
+      const a = ipToInt(parts[0])
+      if (a != null) {
+        let b = ipToInt(parts[1])
+        if (b == null && /^\d{1,3}$/.test(parts[1]) && Number(parts[1]) <= 255) {
+          b = a - (a % 256) + Number(parts[1])
+        }
+        if (b != null) return b >= a ? b - a + 1 : 0
+      }
     }
   }
-  const parsed = parsePorts(form.ports)
-  const fullRange = form.fullRange || parsed.fullRange
-  let ports: number
-  if (form.mode !== 'deep') {
-    ports = parsed.ports.length || 9
-  } else if (fullRange) {
-    ports = 65535
-  } else {
-    ports = parsed.ports.length || 100
-  }
-  return { hosts, ports, combos: hosts * ports, fullRange }
+  return 1
+}
+
+// 目标展开后的主机数只用于超限拦截（超过 65536 台单次扫不完，提前提示拆分）
+const targetOverflow = computed(() => {
+  let hosts = 0
+  for (const t of targetTokens(form.targets)) hosts += hostCountOf(t)
+  return hosts > 65536
 })
 
+// 内置默认端口（与后端 model.DefaultPorts 保持一致），用于提示文案
+const builtinFastPorts = '80, 443, 8080, 8443, 8000, 8888, 9090, 7001, 9080'
+
 const changeLabel: Record<string, string> = { added: '新增', changed: '变更', removed: '下线' }
+
+// 各标签页的说明文字（放在标签栏右侧的问号提示里）
+const tabTip = computed(() => {
+  if (activeTab.value === 'changes') {
+    return '每次探测自动对比上一轮快照，只记录新增、内容变化与下线的资产；被取消的探测不产生记录。'
+  }
+  if (activeTab.value === 'tasks') {
+    return '点击任意任务可回到资产列表并筛选该任务的结果。'
+  }
+  return ''
+})
 
 let unsub: (() => void) | null = null
 
@@ -167,14 +331,16 @@ const isNative = ref(isNativeNow())
 
 onMounted(async () => {
   document.addEventListener('click', onDocClick)
+  window.addEventListener('keydown', onKeyDown)
   const poll = setInterval(() => {
     if (isNativeNow() === isNative.value) return
     isNative.value = isNativeNow()
     clearInterval(poll)
     api.GetSettings().then(s => {
-      settings.value = s
+      settings.value = { ...defaultSettings, ...s }
       form.targets = s.whitelist
       form.allowPublic = s.allowPublic
+      applySettingsDefaults(settings.value)
     }).catch(() => {})
     refreshAssets()
     loadTasks()
@@ -183,9 +349,10 @@ onMounted(async () => {
   setTimeout(() => clearInterval(poll), 20000)
 
   try {
-    settings.value = await api.GetSettings()
+    settings.value = { ...defaultSettings, ...(await api.GetSettings()) }
     form.targets = settings.value.whitelist
     form.allowPublic = settings.value.allowPublic
+    applySettingsDefaults(settings.value)
   } catch (e) {
     errorMsg.value = `加载设置失败: ${e}`
   }
@@ -210,21 +377,90 @@ onMounted(async () => {
 onUnmounted(() => {
   unsub?.()
   document.removeEventListener('click', onDocClick)
+  window.removeEventListener('keydown', onKeyDown)
 })
 
 async function saveSettings() {
-  settings.value.whitelist = form.targets
+  // 白名单按「一行一个目标」规范化保存（去注释、拆同行多列），与引擎解析口径一致
+  settings.value.whitelist = targetTokens(form.targets).join('\n')
   settings.value.allowPublic = form.allowPublic
-  settings.value.maxRate = 200
   await api.SaveSettings(settings.value)
   errorMsg.value = ''
 }
 
+// 把导入/粘贴的目标并入输入框：跳过已有重复项，保留原有内容
+function mergeTargets(add: string[]): number {
+  const seen = new Set(targetTokens(form.targets))
+  const fresh: string[] = []
+  for (const t of add) {
+    if (!t || seen.has(t)) continue
+    seen.add(t)
+    fresh.push(t)
+  }
+  if (!fresh.length) return 0
+  const base = form.targets.replace(/\s+$/, '')
+  form.targets = base ? base + '\n' + fresh.join('\n') : fresh.join('\n')
+  return fresh.length
+}
+
+// 导入目标范围：真机弹原生打开对话框（txt / csv 由 Go 侧解析校验），
+// 浏览器演示模式退化为读取本地文件（简易解析）
+async function importTargets() {
+  errorMsg.value = ''
+  importNote.value = ''
+  importSkipped.value = []
+  if (!isNative.value) {
+    fileInputRef.value?.click()
+    return
+  }
+  importing.value = true
+  try {
+    const res = await api.ImportTargets()
+    if (!res || !res.file) return // 用户取消
+    const list = Array.isArray(res.targets) ? res.targets : []
+    const added = mergeTargets(list)
+    const dup = list.length - added
+    let note = `已从 ${res.file} 导入 ${list.length} 条目标`
+    if (dup > 0) note += `（${dup} 条重复已忽略）`
+    if (res.skipped?.length) {
+      importSkipped.value = res.skipped
+      note += `，${res.skipped.length} 处无法识别已跳过`
+    }
+    importNote.value = note
+  } catch (e: any) {
+    errorMsg.value = `导入失败: ${e?.message ?? e}`
+  } finally {
+    importing.value = false
+  }
+}
+
+// 浏览器演示模式：<input type=file> 读到文本后做简易目标过滤再并入
+async function onMockFile(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    const text = await file.text()
+    const isTargetLike = (t: string) =>
+      /^[0-9a-fA-F:.]+(\/\d{1,2}|\/[0-9.]+)?$/.test(t) ||
+      /^[0-9.]+-[0-9.]+$/.test(t) ||
+      /^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)+$/.test(t)
+    const valid = targetTokens(text).filter(isTargetLike)
+    const added = mergeTargets(valid)
+    importNote.value = `已从 ${file.name} 读取 ${valid.length} 条目标` +
+      (added < valid.length ? `（${valid.length - added} 条重复已忽略）` : '') +
+      '（演示模式简易解析，真机由引擎校验）'
+  } catch (err: any) {
+    errorMsg.value = `读取文件失败: ${err?.message ?? err}`
+  }
+}
+
 async function startScan() {
   errorMsg.value = ''
-  const targets = form.targets.split('\n').map(t => t.trim()).filter(t => t && !t.startsWith('#'))
+  const targets = targetTokens(form.targets)
   if (targets.length === 0) {
-    errorMsg.value = '请填写至少一个目标（IP / CIDR / 域名）'
+    errorMsg.value = '请填写至少一个目标（支持单 IP / 网段 / IP 范围 / 域名）'
     return
   }
   const parsed = parsePorts(form.ports)
@@ -241,7 +477,7 @@ async function startScan() {
     await api.StartScan({
       targets,
       ports: parsed.ports,
-      concurrency: Math.min(form.concurrency, 200),
+      concurrency: Math.min(form.concurrency, settings.value.maxRate || 200),
       allowPublic: form.allowPublic,
       mode: form.mode,
       fullRange
@@ -348,6 +584,14 @@ function onDocClick(e: MouseEvent) {
   }
 }
 
+// Esc 关闭设置弹框与下拉菜单
+function onKeyDown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    showSettingsModal.value = false
+    exportMenuOpen.value = false
+  }
+}
+
 function pct(): number {
   const p = progress.value
   if (!p.total) return 0
@@ -359,39 +603,66 @@ function pct(): number {
   <div class="layout">
     <header class="topbar">
       <div class="brand">
-        <img class="logo" :src="logoUrl" alt="Muster" />
+        <img class="logo" :class="{ 'logo-tile': theme === 'dark' }" :src="logoLight" alt="Muster" />
         <h1>点兵 · AI 资产测绘</h1>
         <span class="mode-badge" :class="isNative ? 'native' : 'mock'">
           {{ isNative ? '引擎已连接' : '浏览器演示模式' }}
         </span>
       </div>
       <div class="topbar-actions">
-        <button class="btn ghost theme-toggle" @click="toggleTheme"
-          :title="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'">
-          <span v-if="theme === 'dark'" class="theme-icon">☀</span>
-          <span v-else class="theme-icon">☾</span>
-          {{ theme === 'dark' ? '浅色' : '深色' }}
+        <button class="icon-btn" title="设置" aria-label="设置" @click="openSettingsModal">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
         </button>
-        <button class="btn ghost" @click="showSettings = !showSettings">
-          {{ showSettings ? '收起设置' : '目标与白名单' }}
+        <button class="icon-btn" :title="showSettings ? '收起目标范围' : '展开目标范围'"
+          :aria-label="showSettings ? '收起目标范围' : '展开目标范围'" @click="showSettings = !showSettings">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline :points="showSettings ? '18 15 12 9 6 15' : '6 9 12 15 18 9'" />
+          </svg>
         </button>
       </div>
     </header>
 
     <div v-if="showSettings" class="card">
-      <h2>目标范围（护栏）</h2>
-      <p class="hint">
-        每行一个目标，支持 IP、CIDR、域名。默认仅允许私网（10/172.16-31/192.168/127/169.254），
-        公网探测需勾选解锁且命中白名单，双重校验在引擎层强制执行。
-      </p>
+      <div class="card-head">
+        <h2>
+          目标范围（护栏）
+          <InfoTip align="left" text="每行一个目标，支持：
+· 单 IP：192.168.1.10
+· 网段：192.168.1.0/24 或 192.168.1.0/255.255.255.0
+· IP 范围：192.168.1.10-192.168.1.20（可简写为 192.168.1.10-20）
+· 域名：nas.home.lan
+# 开头为注释。默认仅允许私网（10 / 172.16-31 / 192.168 / 127 / 169.254），公网探测需解锁并命中白名单，双重校验在引擎层强制执行。" />
+        </h2>
+        <div class="card-head-actions">
+          <button class="btn ghost btn-sm" :disabled="importing" @click="importTargets"
+            title="从文件导入：一行一个目标，支持单 IP、网段、IP 范围、域名">
+            {{ importing ? '导入中…' : '导入' }}
+          </button>
+          <button class="btn ghost btn-sm" :disabled="!form.targets" @click="form.targets = ''"
+            title="清空当前目标列表">清空</button>
+        </div>
+      </div>
+      <input ref="fileInputRef" class="hidden-file" type="file" accept=".txt,.csv,text/plain,text/csv"
+        @change="onMockFile" />
       <textarea v-model="form.targets" rows="4" spellcheck="false"
-        placeholder="192.168.1.0/24&#10;10.0.0.5&#10;nas.home.lan"></textarea>
+        placeholder="192.168.1.0/24&#10;10.0.0.5&#10;192.168.1.100-192.168.1.150&#10;nas.home.lan"></textarea>
+      <div v-if="importNote" class="import-note">
+        {{ importNote }}
+        <ul v-if="importSkipped.length" class="skipped-list">
+          <li v-for="(s, i) in importSkipped" :key="i">{{ s }}</li>
+        </ul>
+      </div>
       <div class="row">
         <label class="check">
           <input type="checkbox" v-model="form.allowPublic" />
-          解锁公网探测（需白名单命中，默认关闭）
+          解锁公网探测
         </label>
-        <span class="hint">并发硬顶 200，防止扫瘫内网</span>
+        <InfoTip align="left" text="默认关闭：仅允许私网与白名单。勾选后仍需目标命中白名单，设置与请求双重校验在引擎层强制执行。" />
       </div>
     </div>
 
@@ -402,25 +673,25 @@ function pct(): number {
           <input type="radio" value="fast" v-model="form.mode" />
           快速（Web 端口直探）
         </label>
-        <label class="check" title="先 TCP 探活主机，再做端口扫描，最后对开放端口做 Web 探测；非 HTTP 端口也入库（SSH/SMB/RDP 等）">
+        <label class="check" :title="form.mode === 'deep' ? '先 TCP 探活主机，再做端口扫描，最后对开放端口做 Web 探测；非 HTTP 端口也入库（SSH/SMB/RDP 等）' : '仅在默认 Web 端口上直接探测 HTTP/HTTPS'">
           <input type="radio" value="deep" v-model="form.mode" />
           深度（主机发现 + 端口扫描）
         </label>
         <label>端口</label>
         <input v-model="form.ports"
-          :placeholder="form.mode === 'deep' ? '留空用内置常用集；支持 8000-8100 范围、all=全端口' : '留空用默认：80,443,8080,8443,8000,8888,9090,7001,9080'" />
-        <label class="check" :title="form.mode === 'deep' ? '扫描全部 1-65535 端口，单台主机约 1-3 分钟，有防火墙时更久' : '仅深度模式支持'">
+          :placeholder="form.mode === 'deep' ? '留空用内置常用集' : '留空用内置默认端口'" />
+        <InfoTip :text="`端口写法：80,443,8080 / 范围 8000-8100 / all 表示全端口（仅深度模式）。\n快速模式留空用内置默认端口：${builtinFastPorts}；深度模式留空用内置常用端口集（103 个）。`" />
+        <label class="check">
           <input type="checkbox" v-model="form.fullRange" :disabled="form.mode !== 'deep'" />
-          全端口 1-65535
+          全端口
         </label>
+        <InfoTip text="扫描全部 1-65535 端口，单台主机约 1-3 分钟，有防火墙时更久；仅深度模式支持。关闭的端口毫秒级返回，被防火墙丢弃的端口每次约 1-2 秒。" />
         <label>并发</label>
-        <input class="num" type="number" v-model.number="form.concurrency" min="1" max="200" />
+        <input class="num" type="number" v-model.number="form.concurrency" min="1" :max="settings.maxRate || 200" />
+        <InfoTip align="right" text="并发上限由设置决定（最高 200），防止扫瘫内网" />
       </div>
-      <div class="hint scope">
-        本次扫描范围：约 {{ scopePreview.hosts }} 台主机 × {{ scopePreview.ports }} 个端口
-        ≈ {{ scopePreview.combos.toLocaleString() }} 次连接
-        <span v-if="form.mode === 'deep'">（关闭端口毫秒级返回，被防火墙丢弃的端口每次约 1–2 秒）</span>
-        <span v-if="scopePreview.fullRange" class="tag">全端口</span>
+      <div v-if="targetOverflow" class="hint scope">
+        <span class="tag warn-tag">目标展开后超过单次上限 65536 台，请拆分目标</span>
       </div>
       <div class="row actions">
         <button class="btn primary" :disabled="scanning" @click="startScan">
@@ -445,15 +716,18 @@ function pct(): number {
 
     <div class="card grow">
       <div class="tabs">
-        <button :class="{ active: activeTab === 'assets' }" @click="switchTab('assets')">
-          资产列表 <span class="tab-count">{{ assets.length }}</span>
-        </button>
-        <button :class="{ active: activeTab === 'changes' }" @click="switchTab('changes')">
-          变更记录 <span class="tab-count">{{ changes.length }}</span>
-        </button>
-        <button :class="{ active: activeTab === 'tasks' }" @click="switchTab('tasks')">
-          任务历史 <span class="tab-count">{{ tasks.length }}</span>
-        </button>
+        <div class="tabs-left">
+          <button :class="{ active: activeTab === 'assets' }" @click="switchTab('assets')">
+            资产列表 <span class="tab-count">{{ assets.length }}</span>
+          </button>
+          <button :class="{ active: activeTab === 'changes' }" @click="switchTab('changes')">
+            变更记录 <span class="tab-count">{{ changes.length }}</span>
+          </button>
+          <button :class="{ active: activeTab === 'tasks' }" @click="switchTab('tasks')">
+            任务历史 <span class="tab-count">{{ tasks.length }}</span>
+          </button>
+        </div>
+        <InfoTip v-if="tabTip" align="right" :text="tabTip" />
       </div>
 
       <!-- 资产列表 -->
@@ -531,7 +805,6 @@ function pct(): number {
 
       <!-- 变更记录 -->
       <template v-else-if="activeTab === 'changes'">
-        <div class="hint">每次探测自动对比上一轮快照，只记录新增、内容变化与下线的资产；被取消的探测不产生记录。</div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>时间</th><th>类型</th><th>资产</th><th>详情</th><th>任务</th></tr></thead>
@@ -551,7 +824,6 @@ function pct(): number {
 
       <!-- 任务历史 -->
       <template v-else>
-        <div class="hint">点击任意任务可回到资产列表并筛选该任务的结果。</div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>开始时间</th><th>模式</th><th>端口数</th><th>存活主机</th><th>开放端口</th><th>资产数</th><th>耗时</th></tr></thead>
@@ -570,6 +842,104 @@ function pct(): number {
           </table>
         </div>
       </template>
+    </div>
+
+    <!-- 设置弹框 -->
+    <div v-if="showSettingsModal" class="modal-mask" @click.self="showSettingsModal = false">
+      <div class="modal" role="dialog" aria-modal="true" aria-label="设置">
+        <div class="modal-head">
+          <h2>设置</h2>
+          <button class="icon-btn btn-close" title="关闭" aria-label="关闭" @click="showSettingsModal = false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+              stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <line x1="6" y1="6" x2="18" y2="18" />
+              <line x1="18" y1="6" x2="6" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div class="setting-section-title">外观</div>
+          <div class="setting-row">
+            <div class="setting-title">主题</div>
+            <div class="segmented" role="group" aria-label="外观主题">
+              <button :class="{ active: draft.theme === 'light' }" @click="draft.theme = 'light'">浅色</button>
+              <button :class="{ active: draft.theme === 'dark' }" @click="draft.theme = 'dark'">深色</button>
+            </div>
+          </div>
+
+          <div class="setting-section-title">扫描默认值</div>
+          <div class="setting-row">
+            <div class="setting-title">默认模式</div>
+            <div class="segmented" role="group" aria-label="默认扫描模式">
+              <button :class="{ active: draft.defaultMode === 'fast' }" @click="draft.defaultMode = 'fast'">快速</button>
+              <button :class="{ active: draft.defaultMode === 'deep' }" @click="draft.defaultMode = 'deep'">深度</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">默认并发</div>
+            <input class="num" type="number" min="1" :max="draft.maxRate" v-model.number="draft.defaultConcurrency" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">并发上限</div>
+            <input class="num" type="number" min="1" max="200" v-model.number="draft.maxRate" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">快速默认端口
+              <InfoTip align="left" :text="`留空时使用内置默认端口：${builtinFastPorts}`" />
+            </div>
+            <input class="setting-input" type="text" v-model.trim="draft.defaultPorts"
+              placeholder="留空用内置 9 个端口" spellcheck="false" />
+          </div>
+
+          <div class="setting-section-title">系统</div>
+          <div class="setting-row">
+            <div class="setting-title">关闭窗口时最小化到托盘</div>
+            <input type="checkbox" v-model="draft.closeToTray" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">扫描完成后发送系统通知</div>
+            <input type="checkbox" v-model="draft.notifyOnFinish" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">开机自动启动</div>
+            <input type="checkbox" v-model="draft.autoStart" />
+          </div>
+
+          <div class="setting-section-title">数据</div>
+          <div class="data-path">
+            <span class="mono data-path-text">{{ dataInfo?.path || '读取中…' }}</span>
+            <span v-if="dataInfo" class="dim">{{ fmtBytes(dataInfo.sizeBytes) }}</span>
+          </div>
+          <div class="data-actions">
+            <button class="btn ghost btn-sm" @click="openDataDir">打开目录</button>
+            <button class="btn ghost btn-sm" :disabled="dataBusy === 'backup'" @click="backupDatabase">
+              {{ dataBusy === 'backup' ? '备份中…' : '备份数据库' }}
+            </button>
+          </div>
+          <div class="cleanup-row">
+            <label class="cleanup-label">清理
+              <select v-model.number="cleanupDays">
+                <option :value="0">不清理</option>
+                <option :value="7">7 天</option>
+                <option :value="30">30 天</option>
+                <option :value="90">90 天</option>
+              </select> 前的任务与变更
+            </label>
+            <label class="check"><input type="checkbox" v-model="cleanupOffline" /> 清理已下线资产</label>
+            <button class="btn ghost btn-sm" :disabled="dataBusy === 'cleanup'" @click="cleanupData">
+              {{ dataBusy === 'cleanup' ? '清理中…' : '清理' }}
+            </button>
+          </div>
+          <div v-if="dataNote" class="data-note">{{ dataNote }}</div>
+        </div>
+        <div v-if="settingsError" class="error modal-error">{{ settingsError }}</div>
+        <div class="modal-foot">
+          <button class="btn ghost" @click="showSettingsModal = false">取消</button>
+          <button class="btn primary" :disabled="savingSettings" @click="saveSettingsModal">
+            {{ savingSettings ? '保存中…' : '保存设置' }}
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -601,6 +971,8 @@ function pct(): number {
   --tag-text: #3c3489;
   --ok: #0f6e56;
   --warn: #a32d2d;
+  --tip-bg: #1f2328;
+  --tip-fg: #f6f8fa;
 }
 :global(:root[data-theme='dark']) {
   --bg: #14181d;
@@ -627,6 +999,9 @@ function pct(): number {
   --tag-text: #c3bcff;
   --ok: #6fe0b8;
   --warn: #f09a98;
+  --tip-bg: #0c1015;
+  --tip-fg: #e6e9ed;
+  --tip-border: rgba(255,255,255,.16);
 }
 
 .layout { display: flex; flex-direction: column; gap: 12px; padding: 16px; height: 100vh; box-sizing: border-box;
@@ -635,17 +1010,27 @@ function pct(): number {
 .topbar-actions { display: flex; align-items: center; gap: 8px; }
 .brand { display: flex; align-items: center; gap: 10px; }
 .brand h1 { font-size: 18px; margin: 0; font-weight: 600; }
-.logo { width: 26px; height: 26px; display: inline-block; object-fit: contain; }
+.logo { width: 26px; height: 26px; display: inline-block; object-fit: contain; border-radius: 6px; }
+/* 统一使用浅色版 logo（深色图形）；深色主题下垫一层白底，避免深色图形看不清 */
+.logo.logo-tile { background: #fff; padding: 2px; box-sizing: border-box; }
 .mode-badge { font-size: 12px; padding: 2px 10px; border-radius: 999px; }
 .mode-badge.native { background: var(--badge-native-bg); color: var(--badge-native-text); }
 .mode-badge.mock { background: var(--badge-mock-bg); color: var(--badge-mock-text); }
 .card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
 .card.grow { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
 .card h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.card-head h2 { margin: 0; }
+.card-head-actions { display: flex; align-items: center; gap: 6px; }
+.hidden-file { display: none; }
+.import-note { font-size: 12px; color: var(--badge-native-text); background: var(--badge-native-bg);
+  border-radius: 8px; padding: 6px 10px; margin-top: 8px; }
+.skipped-list { margin: 4px 0 0; padding-left: 18px; color: var(--text-dim); max-height: 96px; overflow: auto; }
+.tag.warn-tag { background: var(--danger-bg); color: var(--danger-text); }
 .hint { font-size: 12px; color: var(--text-dim); margin: 4px 0 8px; }
 textarea { width: 100%; box-sizing: border-box; font-family: var(--font-mono, monospace); font-size: 13px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 8px; resize: vertical;
   background: var(--input-bg); color: var(--text); }
-input[type="text"], input:not([type]) { flex: 1; font-size: 13px; padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: 8px;
+input[type="text"], input[type="number"], input:not([type]) { flex: 1; font-size: 13px; padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: 8px;
   background: var(--input-bg); color: var(--text); }
 input.num { width: 80px; flex: none; }
 .row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
@@ -658,8 +1043,43 @@ input.num { width: 80px; flex: none; }
 .btn.danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
 .btn.danger:disabled { opacity: .5; cursor: not-allowed; }
 .btn.ghost { background: transparent; }
-.theme-toggle { display: inline-flex; align-items: center; gap: 6px; }
-.theme-icon { font-size: 15px; line-height: 1; }
+.icon-btn { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text); cursor: pointer; padding: 0; }
+.icon-btn:hover { background: var(--btn-bg); }
+.icon-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.modal-mask { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: flex;
+  align-items: center; justify-content: center; z-index: 300; }
+.modal { width: 480px; max-width: calc(100vw - 32px); max-height: 88vh; display: flex; flex-direction: column;
+  background: var(--card-bg); color: var(--text); border: 1px solid var(--border); border-radius: 14px;
+  padding: 16px 20px; box-shadow: 0 18px 48px rgba(0, 0, 0, .32); }
+.modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; flex: none; }
+.modal-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.modal-body { overflow-y: auto; padding-right: 4px; margin-right: -4px; }
+.btn-close { border-color: transparent; width: 28px; height: 28px; }
+.setting-section-title { font-size: 12px; font-weight: 600; color: var(--text-dim); margin: 14px 0 2px; }
+.setting-section-title:first-child { margin-top: 0; }
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 8px 0; border-top: 1px solid var(--border); }
+.setting-title { font-size: 13px; font-weight: 500; }
+.setting-row input.num { width: 96px; flex: none; }
+.setting-input { width: 200px !important; flex: none !important; }
+.segmented { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; flex: none; }
+.segmented button { font-size: 13px; padding: 6px 14px; border: 0; background: transparent; color: var(--text-dim); cursor: pointer; }
+.segmented button + button { border-left: 1px solid var(--border); }
+.segmented button:hover { color: var(--text); }
+.segmented button.active { background: var(--brand); color: var(--brand-text); font-weight: 500; }
+.data-path { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px;
+  background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; }
+.data-path-text { font-size: 12px; word-break: break-all; }
+.data-actions { display: flex; gap: 8px; margin-top: 8px; }
+.cleanup-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; font-size: 13px; }
+.cleanup-label { display: inline-flex; align-items: center; gap: 4px; }
+.cleanup-row select { font-size: 12px; padding: 3px 6px; border: 1px solid var(--border-strong); border-radius: 6px;
+  background: var(--input-bg); color: var(--text); }
+.cleanup-row .check { font-size: 13px; }
+.data-note { margin-top: 8px; font-size: 12px; color: var(--text-dim); word-break: break-all; }
+.modal-error { margin: 10px 0 0; flex: none; }
+.modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex: none; }
 .progress-block { margin-top: 12px; }
 .bar { height: 8px; background: var(--track); border-radius: 999px; overflow: hidden; }
 .fill { height: 100%; background: var(--progress); transition: width .3s; border-radius: 999px; }
@@ -677,7 +1097,10 @@ input.num { width: 80px; flex: none; }
 .export-menu button:hover:not(:disabled) { background: var(--btn-bg); }
 .export-menu button:disabled { opacity: .5; cursor: not-allowed; }
 .menu-hint { color: var(--text-dim); font-size: 11px; }
-.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+.tabs { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+.tabs-left { display: flex; gap: 4px; }
+.card-head h2 { display: inline-flex; align-items: center; }
+.card-head-actions .tip { margin-left: 0; }
 .tabs button { font-size: 13px; padding: 6px 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-dim); cursor: pointer; }
 .tabs button:hover { color: var(--text); }
 .tabs button.active { color: var(--text); border-bottom-color: var(--brand); font-weight: 600; }

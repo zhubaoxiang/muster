@@ -97,6 +97,68 @@ export namespace model {
 		    return a;
 		}
 	}
+	export class CleanupOptions {
+	    olderThanDays: number;
+	    removeOffline: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new CleanupOptions(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.olderThanDays = source["olderThanDays"];
+	        this.removeOffline = source["removeOffline"];
+	    }
+	}
+	export class CleanupResult {
+	    tasks: number;
+	    changes: number;
+	    offlineAssets: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new CleanupResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tasks = source["tasks"];
+	        this.changes = source["changes"];
+	        this.offlineAssets = source["offlineAssets"];
+	    }
+	}
+	export class DataInfo {
+	    path: string;
+	    sizeBytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DataInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.sizeBytes = source["sizeBytes"];
+	    }
+	}
+	export class ImportResult {
+	    file: string;
+	    targets: string[];
+	    total: number;
+	    skipped: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ImportResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.file = source["file"];
+	        this.targets = source["targets"];
+	        this.total = source["total"];
+	        this.skipped = source["skipped"];
+	    }
+	}
 	export class ScanRequest {
 	    targets: string[];
 	    ports: number[];
@@ -124,6 +186,12 @@ export namespace model {
 	    allowPublic: boolean;
 	    maxRate: number;
 	    theme: string;
+	    defaultMode: string;
+	    defaultConcurrency: number;
+	    defaultPorts: string;
+	    closeToTray: boolean;
+	    notifyOnFinish: boolean;
+	    autoStart: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -135,6 +203,12 @@ export namespace model {
 	        this.allowPublic = source["allowPublic"];
 	        this.maxRate = source["maxRate"];
 	        this.theme = source["theme"];
+	        this.defaultMode = source["defaultMode"];
+	        this.defaultConcurrency = source["defaultConcurrency"];
+	        this.defaultPorts = source["defaultPorts"];
+	        this.closeToTray = source["closeToTray"];
+	        this.notifyOnFinish = source["notifyOnFinish"];
+	        this.autoStart = source["autoStart"];
 	    }
 	}
 	export class TaskMeta {
