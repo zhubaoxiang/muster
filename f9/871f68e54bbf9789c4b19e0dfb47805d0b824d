@@ -1,0 +1,20 @@
+app.go
+  h_42200a7b44d727 24-29,33-55,60-61,67,140-142,151,248-250,255,260-262,264,269-271,273,320-322,324,329-331,333
+app_startup_test.go
+  h_42200a7b44d727 1-27
+data.go
+  h_42200a7b44d727 31-32,34,44-46,66,75-77,91
+tray.go
+  h_42200a7b44d727 106-107,110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f9871f68e54bbf9789c4b19e0dfb47805d0b824d",
+  "prompts": {},
+  "humans": {
+    "h_42200a7b44d727": {
+      "author": "zhubaoxiang <31495734+zhubaoxiang@users.noreply.github.com>"
+    }
+  }
+}
