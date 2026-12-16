@@ -151,3 +151,38 @@ func TestCleanupHistoryAndOfflineAssets(t *testing.T) {
 		t.Fatalf("资产清理结果不对: %+v", left)
 	}
 }
+
+func TestSettingsPortSelectionCustomNames(t *testing.T) {
+	s := newTestStore(t)
+	sel := model.PortSelection{
+		Disabled: []int{80, 80, 0, 70000},
+		Extra: []model.PortInfo{
+			{Port: 8081, Name: "  业务网关 "},
+			{Port: 8081, Name: "重复端口丢弃"},
+			{Port: 0, Name: "非法端口"},
+			{Port: 9999, Name: ""},
+		},
+	}
+	if err := s.SaveSettings(model.Settings{
+		MaxRate: 100, DefaultConcurrency: 20, Theme: "light", DefaultMode: "fast",
+		FastPorts: sel,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.FastPorts.Disabled) != 1 || got.FastPorts.Disabled[0] != 80 {
+		t.Fatalf("禁用端口归一化不对: %+v", got.FastPorts.Disabled)
+	}
+	if len(got.FastPorts.Extra) != 2 {
+		t.Fatalf("自定义端口归一化应为 2 条: %+v", got.FastPorts.Extra)
+	}
+	if got.FastPorts.Extra[0].Port != 8081 || got.FastPorts.Extra[0].Name != "业务网关" {
+		t.Fatalf("自定义端口服务名未被保留/修剪: %+v", got.FastPorts.Extra[0])
+	}
+	if got.FastPorts.Extra[1].Port != 9999 || got.FastPorts.Extra[1].Name != "" {
+		t.Fatalf("无服务名自定义端口不对: %+v", got.FastPorts.Extra[1])
+	}
+}

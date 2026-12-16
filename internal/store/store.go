@@ -44,10 +44,13 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-// backfillTCPServer 给 tcp 资产（server 为空）补上中文服务名，assets 与快照表一起回填，
+// backfillTCPServer 给 tcp 资产补上中文服务名，assets 与快照表一起回填，
 // 避免下次变更监控把「空→中文」误报成服务变更。幂等，可安全重复执行。
+// 处理两类记录：server 为空的（老版本未回填），以及旧版回退文案「端口 N」的
+// （映射表扩容后需纠正为真实服务名；仍无法识别的清空，交前端显示「—」）。
 func (s *Store) backfillTCPServer() error {
-	rows, err := s.db.Query(`SELECT id, port FROM assets WHERE scheme='tcp' AND (server='' OR server IS NULL)`)
+	rows, err := s.db.Query(`SELECT id, port FROM assets WHERE scheme='tcp'
+		AND (server='' OR server IS NULL OR server LIKE '端口 %')`)
 	if err != nil {
 		return err
 	}
@@ -70,7 +73,8 @@ func (s *Store) backfillTCPServer() error {
 	}
 
 	// 快照表按 (host,port,scheme) 定位，单独查一批
-	snapRows, err := s.db.Query(`SELECT host, port FROM asset_snapshot WHERE scheme='tcp' AND (server='' OR server IS NULL)`)
+	snapRows, err := s.db.Query(`SELECT host, port FROM asset_snapshot WHERE scheme='tcp'
+		AND (server='' OR server IS NULL OR server LIKE '端口 %')`)
 	if err != nil {
 		return err
 	}
@@ -548,6 +552,8 @@ func defaultSettings() model.Settings {
 		MaxRate: 200, Theme: "light",
 		DefaultMode: "fast", DefaultConcurrency: 50,
 		CloseToTray: true, NotifyOnFinish: true,
+		FastPorts: model.PortSelection{Disabled: []int{}, Extra: []model.PortInfo{}},
+		DeepPorts: model.PortSelection{Disabled: []int{}, Extra: []model.PortInfo{}},
 	}
 }
 
@@ -568,6 +574,41 @@ func normalizeSettings(s *model.Settings) {
 	if s.DefaultConcurrency > s.MaxRate {
 		s.DefaultConcurrency = s.MaxRate
 	}
+	normalizePortSelection(&s.FastPorts)
+	normalizePortSelection(&s.DeepPorts)
+}
+
+// normalizePortSelection 过滤非法端口（1-65535）、去重、保证非 nil（JSON 序列化为 []）。
+func normalizePortSelection(p *model.PortSelection) {
+	p.Disabled = normalizePortList(p.Disabled)
+	p.Extra = normalizePortInfoList(p.Extra)
+}
+
+// normalizePortInfoList 归一化自定义端口清单：过滤非法端口、按端口去重、修剪服务名空白。
+func normalizePortInfoList(in []model.PortInfo) []model.PortInfo {
+	out := make([]model.PortInfo, 0, len(in))
+	seen := map[int]bool{}
+	for _, e := range in {
+		if e.Port < 1 || e.Port > 65535 || seen[e.Port] {
+			continue
+		}
+		seen[e.Port] = true
+		out = append(out, model.PortInfo{Port: e.Port, Name: strings.TrimSpace(e.Name)})
+	}
+	return out
+}
+
+func normalizePortList(in []int) []int {
+	out := make([]int, 0, len(in))
+	seen := map[int]bool{}
+	for _, v := range in {
+		if v < 1 || v > 65535 || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
 }
 
 func (s *Store) SaveSettings(v model.Settings) error {

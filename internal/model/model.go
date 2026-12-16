@@ -84,10 +84,34 @@ type Settings struct {
 	DefaultConcurrency int    `json:"defaultConcurrency"` // 表单默认并发，不超过 MaxRate
 	DefaultPorts       string `json:"defaultPorts"`       // 快速模式默认端口，空则用内置默认集
 
+	// 端口集自定义：在内置端口集基础上禁用/添加，留空表示完全用内置
+	FastPorts PortSelection `json:"fastPorts"` // 快速模式端口集
+	DeepPorts PortSelection `json:"deepPorts"` // 深度模式端口集
+
 	// 系统行为
 	CloseToTray    bool `json:"closeToTray"`    // 关闭窗口时最小化到托盘（false = 直接退出）
 	NotifyOnFinish bool `json:"notifyOnFinish"` // 扫描结束发送系统通知
 	AutoStart      bool `json:"autoStart"`      // 开机自动启动
+}
+
+// PortSelection 端口集的用户自定义。
+// Disabled 是从内置集里禁用的端口，Extra 是额外添加的端口（可含内置集里没有的，并可自带服务名）。
+// 最终端口 = （内置集 ∪ Extra）− Disabled。空值表示完全使用内置集。
+type PortSelection struct {
+	Disabled []int      `json:"disabled"`
+	Extra    []PortInfo `json:"extra"`
+}
+
+// PortInfo 端口及其中文服务名，用于设置页可视化展示。
+type PortInfo struct {
+	Port int    `json:"port"`
+	Name string `json:"name"`
+}
+
+// BuiltinPorts 内置端口集（快速/深度），供设置页展示为清单。
+type BuiltinPorts struct {
+	Fast []PortInfo `json:"fast"`
+	Deep []PortInfo `json:"deep"`
 }
 
 // DataInfo 数据库位置与大小（设置页展示与备份用）

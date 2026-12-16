@@ -69,21 +69,27 @@ func TestServiceNameCN(t *testing.T) {
 		22:    "SSH 远程登录",
 		80:    "HTTP 网页服务",
 		443:   "HTTPS 网页服务",
+		5666:  "NRPE 监控代理",
+		2181:  "ZooKeeper 协调服务",
 		3306:  "MySQL 数据库",
 		3389:  "RDP 远程桌面",
 		6379:  "Redis 缓存服务",
+		9092:  "Kafka 消息服务",
+		9418:  "Git 版本控制",
 		27017: "MongoDB 数据库",
 		8888:  "HTTP 备用端口",
-		12345: "端口 12345", // 未收录端口回退
 	}
 	for port, want := range cases {
 		if got := serviceNameCN(port); got != want {
 			t.Errorf("serviceNameCN(%d) = %q, want %q", port, got, want)
 		}
 	}
-	// 所有 tcp 服务名都应是中文/可读文案，不能留空
-	if got := serviceNameCN(0); got == "" {
-		t.Error("serviceNameCN 不应返回空串")
+	// 未收录端口返回空串，不拿「端口 N」冒充服务名
+	if got := serviceNameCN(12345); got != "" {
+		t.Errorf("未收录端口应返回空串，得到 %q", got)
+	}
+	if got := serviceNameCN(50447); got != "" {
+		t.Errorf("随机高端口应返回空串，得到 %q", got)
 	}
 }
 

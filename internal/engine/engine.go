@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,11 +28,18 @@ type Engine struct {
 	guard    *guard.Guard
 	store    *store.Store
 	maxRate  int
+	fastSel  model.PortSelection // 快速模式端口集自定义
+	deepSel  model.PortSelection // 深度模式端口集自定义
 	analyzer ai.Analyzer
 	probe    *WebProber
 }
 
 func New(g *guard.Guard, st *store.Store, maxRate int) *Engine {
+	return NewWithPortSets(g, st, maxRate, model.PortSelection{}, model.PortSelection{})
+}
+
+// NewWithPortSets 在创建引擎时注入端口集自定义（来自设置）。
+func NewWithPortSets(g *guard.Guard, st *store.Store, maxRate int, fastSel, deepSel model.PortSelection) *Engine {
 	if maxRate <= 0 {
 		maxRate = 200
 	}
@@ -42,6 +50,8 @@ func New(g *guard.Guard, st *store.Store, maxRate int) *Engine {
 		guard:    g,
 		store:    st,
 		maxRate:  maxRate,
+		fastSel:  fastSel,
+		deepSel:  deepSel,
 		analyzer: ai.NewTieredAnalyzer(false), // 二期开 LLM 档
 		probe:    NewWebProber(g, maxRate),
 	}
@@ -132,13 +142,27 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 			ports = append(ports, p)
 		}
 	} else if len(ports) == 0 {
+		// 表单留空：按模式取内置端口集，再套用设置里的禁用/自定义派生最终集合。
 		if req.Mode == "deep" {
-			ports = TopPorts
+			ports = model.ResolvePorts(TopPorts, e.deepSel)
 		} else {
-			ports = model.DefaultPorts
+			ports = model.ResolvePorts(model.DefaultPorts, e.fastSel)
 		}
 	}
 	sort.Ints(ports)
+
+	// 自定义端口服务名：用户在设置里为端口填写的名称，扫描到该 tcp 端口时优先用它，
+	// 覆盖内置端口映射（如自定义 8081 → 业务网关）。
+	customPortNames := map[int]string{}
+	curSel := e.fastSel
+	if req.Mode == "deep" {
+		curSel = e.deepSel
+	}
+	for _, ex := range curSel.Extra {
+		if name := strings.TrimSpace(ex.Name); name != "" {
+			customPortNames[ex.Port] = name
+		}
+	}
 
 	// 任务审计：记录实际扫描范围与结果统计，事后可查库核查
 	meta := model.TaskMeta{
@@ -199,12 +223,16 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 				continue
 			}
 			name := serviceTitle(op.Port)
+			serverName := serviceNameCN(op.Port) // 回填中文服务名，避免 Server 列空白
+			if custom, ok := customPortNames[op.Port]; ok {
+				serverName = custom // 用户自定义服务名优先
+			}
 			out <- model.Asset{
 				Host:        op.Host,
 				Port:        op.Port,
 				Scheme:      "tcp",
 				Title:       name,
-				Server:      serviceNameCN(op.Port), // 回填中文服务名，避免 Server 列空白
+				Server:      serverName,
 				Fingerprint: []string{"tcp-open", name},
 			}
 		}
