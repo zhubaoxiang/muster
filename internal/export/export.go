@@ -24,7 +24,7 @@ func fmtTime(t time.Time) string {
 
 // csvColumns 导出列顺序（同时被 CSV 与 HTML 表头使用）。
 var csvColumns = []string{
-	"ID", "主机", "端口", "协议", "状态码", "标题", "Server", "指纹", "首次发现", "最近发现", "任务ID",
+	"ID", "主机", "端口", "协议", "状态码", "标题", "服务", "指纹", "首次发现", "最近发现", "任务ID",
 }
 
 // CSV 返回带 UTF-8 BOM 的 CSV 字节，Excel/WPS 直接打开中文不乱码。

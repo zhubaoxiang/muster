@@ -204,6 +204,7 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 				Port:        op.Port,
 				Scheme:      "tcp",
 				Title:       name,
+				Server:      serviceNameCN(op.Port), // 回填中文服务名，避免 Server 列空白
 				Fingerprint: []string{"tcp-open", name},
 			}
 		}

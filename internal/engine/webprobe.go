@@ -171,6 +171,20 @@ func (w *WebProber) Run(ctx context.Context, hosts []string, ports []int,
 	return nil
 }
 
+// serverBanner 提取 Server 标识；真实 Server 头缺失时，用常见的框架/运行时响应头兜底。
+// 这些辅助头同样反映服务端技术栈，比留空更有信息量。
+func serverBanner(h http.Header) string {
+	if v := strings.TrimSpace(h.Get("Server")); v != "" {
+		return v
+	}
+	for _, key := range []string{"X-Powered-By", "X-AspNet-Version", "X-AspNetMvc-Version", "X-Jenkins", "X-Drupal-Cache", "X-Generator"} {
+		if v := strings.TrimSpace(h.Get(key)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func (w *WebProber) probeOne(ctx context.Context, url string) (model.Asset, bool) {
 	a := model.Asset{Scheme: schemeOf(url)}
 	u, _ := splitURL(url)
@@ -198,16 +212,12 @@ func (w *WebProber) probeOne(ctx context.Context, url string) (model.Asset, bool
 		Headers: map[string]string{},
 	}
 	for k, v := range resp.Header {
-		key := strings.ToLower(k)
-		switch key {
-		case "server":
-			in.Server = v[0]
-			a.Server = v[0]
-		case "x-powered-by", "x-application-context", "x-jenkins":
-			in.Headers[key] = strings.Join(v, ",")
-		default:
-			in.Headers[key] = strings.Join(v, ",")
-		}
+		in.Headers[strings.ToLower(k)] = strings.Join(v, ",")
+	}
+	// 真实 Server 缺失时用 X-Powered-By 等辅助头兜底，仍取不到才留空
+	a.Server = serverBanner(resp.Header)
+	if a.Server != "" {
+		in.Server = a.Server
 	}
 	if body, err := io.ReadAll(io.LimitReader(resp.Body, 8192)); err == nil {
 		in.BodySniff = string(body)
@@ -235,11 +245,12 @@ func (w *WebProber) retryHTTP(ctx context.Context, httpsURL string) (model.Asset
 	}
 	defer resp.Body.Close()
 	in := ai.ProbeInput{URL: httpURL, Status: resp.StatusCode, Headers: map[string]string{}}
-	if v, ok := resp.Header["Server"]; ok {
-		in.Server, a.Server = v[0], v[0]
-	}
 	for k, v := range resp.Header {
 		in.Headers[strings.ToLower(k)] = strings.Join(v, ",")
+	}
+	a.Server = serverBanner(resp.Header)
+	if a.Server != "" {
+		in.Server = a.Server
 	}
 	if body, err := io.ReadAll(io.LimitReader(resp.Body, 8192)); err == nil {
 		in.BodySniff = string(body)

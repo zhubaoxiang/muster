@@ -777,7 +777,7 @@ function pct(): number {
             <thead>
               <tr>
                 <th>目标</th><th>协议</th><th>状态</th><th>标题</th>
-                <th>Server</th><th>指纹</th><th>最近发现</th>
+                <th>服务</th><th>指纹</th><th>最近发现</th>
               </tr>
             </thead>
             <tbody>

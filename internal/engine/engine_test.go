@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"net/http"
 	"testing"
 
 	"muster/internal/guard"
@@ -59,6 +60,52 @@ func TestServiceTitle(t *testing.T) {
 	for port, want := range cases {
 		if got := serviceTitle(port); got != want {
 			t.Errorf("serviceTitle(%d) = %q, want %q", port, got, want)
+		}
+	}
+}
+
+func TestServiceNameCN(t *testing.T) {
+	cases := map[int]string{
+		22:    "SSH 远程登录",
+		80:    "HTTP 网页服务",
+		443:   "HTTPS 网页服务",
+		3306:  "MySQL 数据库",
+		3389:  "RDP 远程桌面",
+		6379:  "Redis 缓存服务",
+		27017: "MongoDB 数据库",
+		8888:  "HTTP 备用端口",
+		12345: "端口 12345", // 未收录端口回退
+	}
+	for port, want := range cases {
+		if got := serviceNameCN(port); got != want {
+			t.Errorf("serviceNameCN(%d) = %q, want %q", port, got, want)
+		}
+	}
+	// 所有 tcp 服务名都应是中文/可读文案，不能留空
+	if got := serviceNameCN(0); got == "" {
+		t.Error("serviceNameCN 不应返回空串")
+	}
+}
+
+func TestServerBannerFallback(t *testing.T) {
+	cases := []struct {
+		name string
+		hdr  map[string]string
+		want string
+	}{
+		{"真实 Server 优先", map[string]string{"Server": "nginx/1.24", "X-Powered-By": "PHP/8.1"}, "nginx/1.24"},
+		{"Server 缺失用 X-Powered-By", map[string]string{"X-Powered-By": "PHP/8.1"}, "PHP/8.1"},
+		{"Server 为空白用辅助头", map[string]string{"Server": "  ", "X-AspNet-Version": "4.0.30319"}, "4.0.30319"},
+		{"辅助头按优先级", map[string]string{"X-Powered-By": "Express", "X-Generator": "Drupal"}, "Express"},
+		{"全部缺失留空", map[string]string{"Content-Type": "text/html"}, ""},
+	}
+	for _, c := range cases {
+		h := make(map[string][]string)
+		for k, v := range c.hdr {
+			h[http.CanonicalHeaderKey(k)] = []string{v}
+		}
+		if got := serverBanner(h); got != c.want {
+			t.Errorf("%s: serverBanner = %q, want %q", c.name, got, c.want)
 		}
 	}
 }

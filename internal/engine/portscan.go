@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"muster/internal/model"
 )
 
 // OpenPort 端口扫描产出：一台主机上一个开放的 TCP 端口
@@ -212,4 +214,9 @@ func serviceTitle(p int) string {
 		return n
 	}
 	return fmt.Sprintf("端口 %d", p)
+}
+
+// serviceNameCN 是 model.ServiceNameCN 的薄封装，保持 engine 内部调用简洁。
+func serviceNameCN(p int) string {
+	return model.ServiceNameCN(p)
 }

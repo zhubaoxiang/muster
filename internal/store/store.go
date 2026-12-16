@@ -35,7 +35,95 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// 回填历史 tcp 资产的空 Server（老版本未回填服务名）。幂等：只更新空值，
+	// 填过后查询命中 0 行，开销可忽略；恢复备份/导入旧数据后下次启动仍会自动补齐。
+	if err := s.backfillTCPServer(); err != nil {
+		// 回填失败不影响启动，仅记录，下次启动会重试
+		fmt.Fprintf(os.Stderr, "回填 Server 失败: %v\n", err)
+	}
 	return s, nil
+}
+
+// backfillTCPServer 给 tcp 资产（server 为空）补上中文服务名，assets 与快照表一起回填，
+// 避免下次变更监控把「空→中文」误报成服务变更。幂等，可安全重复执行。
+func (s *Store) backfillTCPServer() error {
+	rows, err := s.db.Query(`SELECT id, port FROM assets WHERE scheme='tcp' AND (server='' OR server IS NULL)`)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		id   int64
+		port int
+	}
+	var targets []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.port); err != nil {
+			rows.Close()
+			return err
+		}
+		targets = append(targets, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	// 快照表按 (host,port,scheme) 定位，单独查一批
+	snapRows, err := s.db.Query(`SELECT host, port FROM asset_snapshot WHERE scheme='tcp' AND (server='' OR server IS NULL)`)
+	if err != nil {
+		return err
+	}
+	type snapRow struct {
+		host string
+		port int
+	}
+	var snaps []snapRow
+	for snapRows.Next() {
+		var r snapRow
+		if err := snapRows.Scan(&r.host, &r.port); err != nil {
+			snapRows.Close()
+			return err
+		}
+		snaps = append(snaps, r)
+	}
+	snapRows.Close()
+	if err := snapRows.Err(); err != nil {
+		return err
+	}
+
+	if len(targets) == 0 && len(snaps) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`UPDATE assets SET server=? WHERE id=?`)
+	if err != nil {
+		return err
+	}
+	for _, r := range targets {
+		if _, err := stmt.Exec(model.ServiceNameCN(r.port), r.id); err != nil {
+			stmt.Close()
+			return err
+		}
+	}
+	stmt.Close()
+	snapStmt, err := tx.Prepare(`UPDATE asset_snapshot SET server=? WHERE host=? AND port=? AND scheme='tcp'`)
+	if err != nil {
+		return err
+	}
+	for _, r := range snaps {
+		if _, err := snapStmt.Exec(model.ServiceNameCN(r.port), r.host, r.port); err != nil {
+			snapStmt.Close()
+			return err
+		}
+	}
+	snapStmt.Close()
+	return tx.Commit()
 }
 
 func (s *Store) migrate() error {
@@ -315,7 +403,7 @@ func diffDetail(oldStatus int, oldTitle, oldServer, oldFP string, cur model.Asse
 		parts = append(parts, fmt.Sprintf("标题「%s」→「%s」", trunc(oldTitle, 40), trunc(cur.Title, 40)))
 	}
 	if oldServer != cur.Server {
-		parts = append(parts, fmt.Sprintf("Server「%s」→「%s」", trunc(oldServer, 40), trunc(cur.Server, 40)))
+		parts = append(parts, fmt.Sprintf("服务「%s」→「%s」", trunc(oldServer, 40), trunc(cur.Server, 40)))
 	}
 	fp, _ := json.Marshal(cur.Fingerprint)
 	if oldFP != string(fp) {
