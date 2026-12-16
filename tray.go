@@ -103,10 +103,11 @@ func (a *App) syncTrayMenu(mScan, mStop *systray.MenuItem) {
 // trayStartScan 从持久化的设置里读取目标，构造一次快速扫描。
 // 不依赖前端表单参数，窗口隐藏时也能在后台启动。
 func (a *App) trayStartScan() {
-	if a.store == nil {
+	st, err := a.readyStore()
+	if err != nil {
 		return
 	}
-	settings, err := a.store.GetSettings()
+	settings, err := st.GetSettings()
 	if err != nil {
 		return
 	}

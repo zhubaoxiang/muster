@@ -21,31 +21,50 @@ import (
 // App Wails 绑定层：所有暴露给前端的方法都挂在这里。
 // 引擎跑在独立 goroutine，任何 panic 都在 Engine 内部 recover，不会带崩 UI。
 type App struct {
-	ctx    context.Context
-	store  *store.Store
-	dbPath string
-	mu     sync.Mutex
-	cancel context.CancelFunc
+	ctx     context.Context
+	store   *store.Store
+	dbPath  string
+	initErr error // 数据库打开失败时保存原因，供所有绑定方法直接返回
+	mu      sync.Mutex
+	cancel  context.CancelFunc
 }
 
 func NewApp() *App {
-	return &App{}
+	// 必须在这里同步打开数据库：Wails 的 OnStartup 是独立 goroutine，
+	// 前端在窗口加载后可能先调用 GetAssets/GetSettings，那时 startup 还没执行完，
+	// 如果存储延迟到 startup 才初始化，前端会看到「存储未初始化」。
+	a := &App{}
+	a.dbPath = dbFile()
+	st, err := store.Open(a.dbPath)
+	if err != nil {
+		a.initErr = fmt.Errorf("打开数据库失败: %w", err)
+		return a
+	}
+	a.store = st
+	return a
+}
+
+// readyStore 让所有绑定方法共用同一处存储可用性检查。
+func (a *App) readyStore() (*store.Store, error) {
+	if a.store != nil {
+		return a.store, nil
+	}
+	if a.initErr != nil {
+		return nil, a.initErr
+	}
+	return nil, fmt.Errorf("存储未初始化")
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	dbPath := dbFile()
-	st, err := store.Open(dbPath)
-	if err != nil {
-		runtime.LogErrorf(ctx, "打开数据库失败: %v", err)
+	if a.initErr != nil {
+		runtime.LogErrorf(ctx, "%v", a.initErr)
 		return
 	}
-	a.store = st
-	a.dbPath = dbPath
 	// 通知服务初始化失败不影响主流程（任务结束提醒只是增强功能）
 	_ = runtime.InitializeNotifications(ctx)
 	// 按已保存的主题初始化原生窗口标题栏（老库默认 light）
-	if s, err := st.GetSettings(); err == nil {
+	if s, err := a.store.GetSettings(); err == nil {
 		applyNativeTheme(ctx, s.Theme)
 	}
 	// 启动系统托盘（异步，独立于 Wails 主窗口消息循环）
@@ -118,8 +137,9 @@ func migrateOldDB(dst string, olds ...string) {
 
 // StartScan 启动一次探测任务。返回 taskID。
 func (a *App) StartScan(req model.ScanRequest) (string, error) {
-	if a.store == nil {
-		return "", fmt.Errorf("存储未初始化")
+	st, err := a.readyStore()
+	if err != nil {
+		return "", err
 	}
 	a.mu.Lock()
 	if a.cancel != nil {
@@ -128,7 +148,7 @@ func (a *App) StartScan(req model.ScanRequest) (string, error) {
 	}
 
 	// 护栏：从设置读白名单 + 本次请求参数做硬校验
-	settings, err := a.store.GetSettings()
+	settings, err := st.GetSettings()
 	if err != nil {
 		a.mu.Unlock()
 		return "", err
@@ -225,29 +245,32 @@ func (a *App) StopScan() error {
 
 // GetAssets 查询资产列表
 func (a *App) GetAssets(limit int) ([]model.Asset, error) {
-	if a.store == nil {
-		return nil, fmt.Errorf("存储未初始化")
+	st, err := a.readyStore()
+	if err != nil {
+		return nil, err
 	}
 	if limit <= 0 || limit > 5000 {
 		limit = 500
 	}
-	return a.store.ListAssets(limit)
+	return st.ListAssets(limit)
 }
 
 // GetChanges 查询资产变更记录（新增 / 内容变化 / 下线）
 func (a *App) GetChanges(limit int) ([]model.AssetChange, error) {
-	if a.store == nil {
-		return nil, fmt.Errorf("存储未初始化")
+	st, err := a.readyStore()
+	if err != nil {
+		return nil, err
 	}
-	return a.store.ListChanges(limit)
+	return st.ListChanges(limit)
 }
 
 // GetTasks 查询任务审计列表
 func (a *App) GetTasks() ([]model.TaskMeta, error) {
-	if a.store == nil {
-		return nil, fmt.Errorf("存储未初始化")
+	st, err := a.readyStore()
+	if err != nil {
+		return nil, err
 	}
-	return a.store.ListTasks(100)
+	return st.ListTasks(100)
 }
 
 // ExportAssets 把资产导出为 csv / html 文件，弹出原生保存对话框让用户选路径。
@@ -294,18 +317,20 @@ func (a *App) ExportAssets(format string, assets []model.Asset) (string, error) 
 
 // GetSettings 读取设置
 func (a *App) GetSettings() (model.Settings, error) {
-	if a.store == nil {
-		return model.Settings{}, fmt.Errorf("存储未初始化")
+	st, err := a.readyStore()
+	if err != nil {
+		return model.Settings{}, err
 	}
-	return a.store.GetSettings()
+	return st.GetSettings()
 }
 
 // SaveSettings 保存设置（白名单 / 扫描默认值 / 系统行为），并同步开机启动项
 func (a *App) SaveSettings(s model.Settings) error {
-	if a.store == nil {
-		return fmt.Errorf("存储未初始化")
+	st, err := a.readyStore()
+	if err != nil {
+		return err
 	}
-	if err := a.store.SaveSettings(s); err != nil {
+	if err := st.SaveSettings(s); err != nil {
 		return err
 	}
 	return setAutoStart(s.AutoStart)

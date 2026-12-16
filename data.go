@@ -28,10 +28,10 @@ func (a *App) GetDataInfo() (model.DataInfo, error) {
 
 // OpenDataDir 在资源管理器中打开数据库所在文件夹（方便手动备份）。
 func (a *App) OpenDataDir() error {
-	path := a.dbPath
-	if path == "" {
-		return fmt.Errorf("存储未初始化")
+	if _, err := a.readyStore(); err != nil {
+		return err
 	}
+	path := a.dbPath
 	if err := exec.Command("explorer.exe", filepath.Dir(path)).Start(); err != nil {
 		return fmt.Errorf("打开数据目录失败: %w", err)
 	}
@@ -41,8 +41,9 @@ func (a *App) OpenDataDir() error {
 // BackupDatabase 弹出保存对话框，用 SQLite VACUUM INTO 导出一份一致的数据库副本。
 // 用户取消时返回空字符串且无错误。
 func (a *App) BackupDatabase() (string, error) {
-	if a.store == nil {
-		return "", fmt.Errorf("存储未初始化")
+	st, err := a.readyStore()
+	if err != nil {
+		return "", err
 	}
 	if a.ctx == nil {
 		return "", fmt.Errorf("应用未初始化")
@@ -62,7 +63,7 @@ func (a *App) BackupDatabase() (string, error) {
 	if !strings.HasSuffix(strings.ToLower(path), ".db") {
 		path += ".db"
 	}
-	if err := a.store.BackupTo(path); err != nil {
+	if err := st.BackupTo(path); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -71,8 +72,9 @@ func (a *App) BackupDatabase() (string, error) {
 // CleanupData 清理历史数据：按天数清理任务/变更记录，以及清理已下线的资产。
 // 扫描进行中禁止清理，避免与引擎写入冲突。
 func (a *App) CleanupData(opts model.CleanupOptions) (model.CleanupResult, error) {
-	if a.store == nil {
-		return model.CleanupResult{}, fmt.Errorf("存储未初始化")
+	st, err := a.readyStore()
+	if err != nil {
+		return model.CleanupResult{}, err
 	}
 	a.mu.Lock()
 	running := a.cancel != nil
@@ -86,5 +88,5 @@ func (a *App) CleanupData(opts model.CleanupOptions) (model.CleanupResult, error
 	if opts.OlderThanDays == 0 && !opts.RemoveOffline {
 		return model.CleanupResult{}, fmt.Errorf("请选择要清理的内容")
 	}
-	return a.store.Cleanup(opts)
+	return st.Cleanup(opts)
 }
