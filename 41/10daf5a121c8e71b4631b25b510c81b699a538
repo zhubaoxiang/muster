@@ -1,0 +1,24 @@
+frontend/src/App.vue
+  h_42200a7b44d727 4,11,56-57,72-74,76-77,81-84,86,321-412,459,783-784,987-1029,1210-1233
+frontend/src/services/api.ts
+  h_42200a7b44d727 1,12,46,175,179-195,268-271
+frontend/src/types.ts
+  h_42200a7b44d727 70-87,96-97
+frontend/wailsjs/go/main/App.d.ts
+  h_42200a7b44d727 13-14
+frontend/wailsjs/go/main/App.js
+  h_42200a7b44d727 21-24
+frontend/wailsjs/go/models.ts
+  h_42200a7b44d727 100-145,208-240,271-272,290-291,296-313
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4110daf5a121c8e71b4631b25b510c81b699a538",
+  "prompts": {},
+  "humans": {
+    "h_42200a7b44d727": {
+      "author": "zhubaoxiang <31495734+zhubaoxiang@users.noreply.github.com>"
+    }
+  }
+}
