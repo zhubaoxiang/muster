@@ -1,0 +1,30 @@
+frontend/src/App.vue
+  h_42200a7b44d727 780
+internal/engine/engine.go
+  h_42200a7b44d727 207
+internal/engine/engine_test.go
+  h_42200a7b44d727 4,67-112
+internal/engine/portscan.go
+  h_42200a7b44d727 11-12,218-222
+internal/engine/webprobe.go
+  h_42200a7b44d727 174-187,215-220,251-254
+internal/export/export.go
+  h_42200a7b44d727 27
+internal/model/servicename.go
+  h_42200a7b44d727 1-35
+internal/store/store.go
+  h_42200a7b44d727 38-43,47-128,406
+internal/store/store_backfill_test.go
+  h_42200a7b44d727 1-117
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "99e17e3b0163c18211c2d8a48987b799bcb5167d",
+  "prompts": {},
+  "humans": {
+    "h_42200a7b44d727": {
+      "author": "zhubaoxiang <31495734+zhubaoxiang@users.noreply.github.com>"
+    }
+  }
+}
