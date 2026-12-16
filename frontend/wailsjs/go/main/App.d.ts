@@ -10,6 +10,8 @@ export function ExportAssets(arg1:string,arg2:Array<model.Asset>):Promise<string
 
 export function GetAssets(arg1:number):Promise<Array<model.Asset>>;
 
+export function GetBuiltinPorts():Promise<model.BuiltinPorts>;
+
 export function GetChanges(arg1:number):Promise<Array<model.AssetChange>>;
 
 export function GetDataInfo():Promise<model.DataInfo>;

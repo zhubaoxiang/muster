@@ -1,4 +1,4 @@
-import type { Asset, AssetChange, CleanupOptions, CleanupResult, DataInfo, ImportResult, Progress, ScanRequest, Settings, TaskMeta, Theme } from '../types'
+import type { Asset, AssetChange, BuiltinPorts, CleanupOptions, CleanupResult, DataInfo, ImportResult, Progress, ScanRequest, Settings, TaskMeta, Theme } from '../types'
 
 // Go 侧 Wails 绑定接口（wails build/dev 时由 wailsjs 自动生成）
 type GoApp = {
@@ -9,6 +9,7 @@ type GoApp = {
   GetTasks(): Promise<TaskMeta[]>
   ExportAssets(format: string, assets: Asset[]): Promise<string>
   ImportTargets(): Promise<ImportResult>
+  GetBuiltinPorts(): Promise<BuiltinPorts>
   GetSettings(): Promise<Settings>
   SaveSettings(s: Settings): Promise<void>
   SetTheme(theme: Theme): Promise<void>
@@ -42,7 +43,7 @@ export function isNativeNow(): boolean {
 }
 
 // ---------- 导出内容生成（仅浏览器 mock 模式使用，真机由 Go 侧生成并弹原生保存框） ----------
-const exportColumns = ['ID', '主机', '端口', '协议', '状态码', '标题', 'Server', '指纹', '首次发现', '最近发现', '任务ID']
+const exportColumns = ['ID', '主机', '端口', '协议', '状态码', '标题', '服务', '指纹', '首次发现', '最近发现', '任务ID']
 
 function fmtStamp(s: string): string {
   return s ? s.slice(0, 19).replace('T', ' ') : ''
@@ -171,7 +172,25 @@ const mockApp: GoApp = {
     return {
       whitelist: '', allowPublic: false, maxRate: 200, theme: 'light',
       defaultMode: 'fast', defaultConcurrency: 50, defaultPorts: '',
+      fastPorts: { disabled: [], extra: [] }, deepPorts: { disabled: [], extra: [] },
       closeToTray: true, notifyOnFinish: true, autoStart: false
+    }
+  },
+  async GetBuiltinPorts(): Promise<BuiltinPorts> {
+    return {
+      fast: [
+        { port: 80, name: 'HTTP 网页服务' }, { port: 443, name: 'HTTPS 网页服务' },
+        { port: 8080, name: 'HTTP 备用端口' }, { port: 8443, name: 'HTTPS 备用端口' },
+        { port: 8000, name: 'HTTP 备用端口' }, { port: 8888, name: 'HTTP 备用端口' },
+        { port: 9090, name: '应用服务' }, { port: 7001, name: 'WebLogic 应用服务' },
+        { port: 9080, name: 'WebSphere 服务' }
+      ],
+      deep: [
+        { port: 22, name: 'SSH 远程登录' }, { port: 80, name: 'HTTP 网页服务' },
+        { port: 443, name: 'HTTPS 网页服务' }, { port: 3306, name: 'MySQL 数据库' },
+        { port: 6379, name: 'Redis 缓存服务' }, { port: 8080, name: 'HTTP 备用端口' },
+        { port: 9092, name: 'Kafka 消息服务' }, { port: 27017, name: 'MongoDB 数据库' }
+      ]
     }
   },
   async SaveSettings(s: Settings): Promise<void> {},
@@ -245,6 +264,10 @@ export const api: GoApp = {
   ImportTargets() {
     const a = nativeApp()
     return a ? a.ImportTargets() : mockApp.ImportTargets()
+  },
+  GetBuiltinPorts() {
+    const a = nativeApp()
+    return a ? a.GetBuiltinPorts() : mockApp.GetBuiltinPorts()
   },
   GetSettings() {
     const a = nativeApp()

@@ -18,6 +18,10 @@ export function GetAssets(arg1) {
   return window['go']['main']['App']['GetAssets'](arg1);
 }
 
+export function GetBuiltinPorts() {
+  return window['go']['main']['App']['GetBuiltinPorts']();
+}
+
 export function GetChanges(arg1) {
   return window['go']['main']['App']['GetChanges'](arg1);
 }

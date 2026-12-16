@@ -67,6 +67,24 @@ export interface ImportResult {
   skipped: string[]
 }
 
+// 端口集自定义：在内置集基础上禁用/添加（自定义端口可带服务名）
+export interface PortSelection {
+  disabled: number[]
+  extra: PortInfo[]
+}
+
+// 端口及其中文服务名（内置端口清单展示用）
+export interface PortInfo {
+  port: number
+  name: string
+}
+
+// 内置端口集（快速/深度）
+export interface BuiltinPorts {
+  fast: PortInfo[]
+  deep: PortInfo[]
+}
+
 export interface Settings {
   whitelist: string
   allowPublic: boolean
@@ -75,6 +93,8 @@ export interface Settings {
   defaultMode: 'fast' | 'deep'
   defaultConcurrency: number
   defaultPorts: string
+  fastPorts: PortSelection
+  deepPorts: PortSelection
   closeToTray: boolean
   notifyOnFinish: boolean
   autoStart: boolean

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, isNativeNow, onProgress } from './services/api'
-import type { Asset, AssetChange, DataInfo, Progress, Settings, TaskMeta, Theme } from './types'
+import type { Asset, AssetChange, BuiltinPorts, PortInfo, PortSelection, Progress, Settings, TaskMeta, Theme } from './types'
 import InfoTip from './components/InfoTip.vue'
 import logoLight from './assets/logo.png'
 
 const defaultSettings: Settings = {
   whitelist: '', allowPublic: false, maxRate: 200, theme: 'light',
   defaultMode: 'fast', defaultConcurrency: 50, defaultPorts: '',
+  fastPorts: { disabled: [], extra: [] }, deepPorts: { disabled: [], extra: [] },
   closeToTray: true, notifyOnFinish: true, autoStart: false
 }
 const settings = ref<Settings>({ ...defaultSettings })
@@ -52,7 +53,8 @@ function applySettingsDefaults(s: Settings) {
   form.mode = s.defaultMode === 'deep' ? 'deep' : 'fast'
   const cap = s.maxRate > 0 ? s.maxRate : 200
   form.concurrency = Math.min(Math.max(1, s.defaultConcurrency || 50), cap)
-  form.ports = s.defaultPorts || ''
+  // 端口留空：让扫描走「端口集勾选配置」派生；用户如需临时指定端口可在表单填写
+  form.ports = ''
 }
 
 async function loadDataInfo() {
@@ -67,11 +69,21 @@ async function openSettingsModal() {
   try {
     settings.value = { ...defaultSettings, ...(await api.GetSettings()) }
   } catch (e) { /* 读取失败时用当前值 */ }
+  // 老库可能没有端口集字段，补默认空结构再放进草稿
+  if (!draft.fastPorts) draft.fastPorts = { disabled: [], extra: [] }
+  if (!draft.deepPorts) draft.deepPorts = { disabled: [], extra: [] }
   Object.assign(draft, settings.value)
+  draft.fastPorts = { disabled: [...(settings.value.fastPorts?.disabled ?? [])], extra: [...(settings.value.fastPorts?.extra ?? [])] }
+  draft.deepPorts = { disabled: [...(settings.value.deepPorts?.disabled ?? [])], extra: [...(settings.value.deepPorts?.extra ?? [])] }
   settingsError.value = ''
   dataNote.value = ''
   showSettingsModal.value = true
+  portEditMode.value = 'fast'
+  extraPortInput.value = ''
+  extraNameInput.value = ''
+  portSearch.value = ''
   loadDataInfo()
+  loadBuiltinPorts()
 }
 
 async function saveSettingsModal() {
@@ -83,13 +95,11 @@ async function saveSettingsModal() {
   next.theme = next.theme === 'dark' ? 'dark' : 'light'
   savingSettings.value = true
   try {
-    const prev = settings.value
     await api.SaveSettings(next)
     settings.value = { ...next }
     applyTheme(next.theme)
     form.mode = next.defaultMode
     form.concurrency = next.defaultConcurrency
-    if (prev.defaultPorts !== next.defaultPorts) form.ports = next.defaultPorts
     showSettingsModal.value = false
   } catch (e: any) {
     settingsError.value = `保存设置失败: ${e?.message ?? e}`
@@ -308,8 +318,98 @@ const targetOverflow = computed(() => {
   return hosts > 65536
 })
 
-// 内置默认端口（与后端 model.DefaultPorts 保持一致），用于提示文案
-const builtinFastPorts = '80, 443, 8080, 8443, 8000, 8888, 9090, 7001, 9080'
+// 内置端口清单：从后端接口加载，作为展示与勾选的单一真相源
+const builtinPorts = ref<BuiltinPorts>({ fast: [], deep: [] })
+
+// 端口集勾选：当前编辑的模式、自定义端口输入与服务名、搜索关键字
+const portEditMode = ref<'fast' | 'deep'>('fast')
+const extraPortInput = ref('')
+const extraNameInput = ref('')
+const portSearch = ref('')
+
+function currentPortSel(): PortSelection {
+  return portEditMode.value === 'deep' ? draft.deepPorts : draft.fastPorts
+}
+
+// 当前模式的内置端口清单
+const currentBuiltin = computed(() => (portEditMode.value === 'deep' ? builtinPorts.value.deep : builtinPorts.value.fast))
+// 按端口号或服务名（中文/英文，不区分大小写）过滤内置端口
+const filteredBuiltin = computed(() => {
+  const q = portSearch.value.trim().toLowerCase()
+  if (!q) return currentBuiltin.value
+  return currentBuiltin.value.filter(p => String(p.port).includes(q) || p.name.toLowerCase().includes(q))
+})
+
+// 自定义端口的展示名：优先用户填写的服务名，其次内置映射，最后「自定义端口」
+function extraNameOf(e: PortInfo): string {
+  if (e.name && e.name.trim()) return e.name.trim()
+  const all = [...builtinPorts.value.fast, ...builtinPorts.value.deep]
+  return all.find(x => x.port === e.port)?.name || '自定义端口'
+}
+
+// 当前模式的自定义端口（按搜索词过滤）
+const filteredExtra = computed(() => {
+  const q = portSearch.value.trim().toLowerCase()
+  const list = currentPortSel().extra
+  if (!q) return list
+  return list.filter(e => String(e.port).includes(q) || extraNameOf(e).toLowerCase().includes(q))
+})
+
+function portEnabled(p: number): boolean {
+  return !currentPortSel().disabled.includes(p)
+}
+
+function togglePort(p: number) {
+  const sel = currentPortSel()
+  const i = sel.disabled.indexOf(p)
+  if (i >= 0) sel.disabled.splice(i, 1)
+  else sel.disabled.push(p)
+  // 若该端口在 Extra 里，禁用时同步移除，避免语义冲突
+  if (i < 0) {
+    const j = sel.extra.findIndex(e => e.port === p)
+    if (j >= 0) sel.extra.splice(j, 1)
+  }
+}
+
+function addExtraPorts() {
+  const sel = currentPortSel()
+  const parts = extraPortInput.value.split(/[,，\s]+/).filter(Boolean)
+  const name = extraNameInput.value.trim()
+  for (const s of parts) {
+    const n = Number(s)
+    if (!Number.isInteger(n) || n < 1 || n > 65535) continue
+    const existing = sel.extra.find(e => e.port === n)
+    if (existing) {
+      if (name) existing.name = name
+    } else {
+      sel.extra.push({ port: n, name })
+    }
+    const d = sel.disabled.indexOf(n)
+    if (d >= 0) sel.disabled.splice(d, 1)
+  }
+  extraPortInput.value = ''
+  extraNameInput.value = ''
+}
+
+function removeExtra(p: number) {
+  const sel = currentPortSel()
+  const i = sel.extra.findIndex(e => e.port === p)
+  if (i >= 0) sel.extra.splice(i, 1)
+}
+
+function resetPortSel() {
+  const sel = currentPortSel()
+  sel.disabled = []
+  sel.extra = []
+}
+
+async function loadBuiltinPorts() {
+  try {
+    builtinPorts.value = await api.GetBuiltinPorts()
+  } catch (e) {
+    builtinPorts.value = { fast: [], deep: [] }
+  }
+}
 
 const changeLabel: Record<string, string> = { added: '新增', changed: '变更', removed: '下线' }
 
@@ -356,6 +456,7 @@ onMounted(async () => {
   } catch (e) {
     errorMsg.value = `加载设置失败: ${e}`
   }
+  loadBuiltinPorts()
   unsub = onProgress((p: Progress) => {
     progress.value = p
     if (p.stage === 'failed' || p.stage === 'crashed') {
@@ -679,8 +780,8 @@ function pct(): number {
         </label>
         <label>端口</label>
         <input v-model="form.ports"
-          :placeholder="form.mode === 'deep' ? '留空用内置常用集' : '留空用内置默认端口'" />
-        <InfoTip :text="`端口写法：80,443,8080 / 范围 8000-8100 / all 表示全端口（仅深度模式）。\n快速模式留空用内置默认端口：${builtinFastPorts}；深度模式留空用内置常用端口集（103 个）。`" />
+          :placeholder="form.mode === 'deep' ? '留空用深度端口集' : '留空用快速端口集'" />
+        <InfoTip :text="`端口写法：80,443,8080 / 范围 8000-8100 / all 表示全端口（仅深度模式）。\n留空时按设置里「扫描端口集」的勾选配置执行（可启用/禁用内置端口、添加自定义端口）；此处手动填写仅对本次扫描生效。`" />
         <label class="check">
           <input type="checkbox" v-model="form.fullRange" :disabled="form.mode !== 'deep'" />
           全端口
@@ -883,12 +984,50 @@ function pct(): number {
             <div class="setting-title">并发上限</div>
             <input class="num" type="number" min="1" max="200" v-model.number="draft.maxRate" />
           </div>
-          <div class="setting-row">
-            <div class="setting-title">快速默认端口
-              <InfoTip align="left" :text="`留空时使用内置默认端口：${builtinFastPorts}`" />
+          <div class="setting-section-title">扫描端口集
+            <InfoTip align="left" text="勾选启用或禁用内置端口，并可添加自定义端口。快速、深度两种模式分别配置。扫描表单的端口输入留空时，按这里的配置执行；表单里手动填的端口仅对本次扫描生效。" />
+          </div>
+          <div class="portset-editor">
+            <div class="portset-head">
+              <div class="segmented" role="group" aria-label="端口集模式">
+                <button :class="{ active: portEditMode === 'fast' }" @click="portEditMode = 'fast'">快速 · {{ builtinPorts.fast.length }}</button>
+                <button :class="{ active: portEditMode === 'deep' }" @click="portEditMode = 'deep'">深度 · {{ builtinPorts.deep.length }}</button>
+              </div>
+              <button class="btn ghost btn-sm" title="恢复全部内置端口并清空自定义端口" @click="resetPortSel">重置</button>
             </div>
-            <input class="setting-input" type="text" v-model.trim="draft.defaultPorts"
-              placeholder="留空用内置 9 个端口" spellcheck="false" />
+            <div class="portset-search">
+              <input class="setting-input" type="search" v-model.trim="portSearch"
+                placeholder="搜索端口号或服务名，如 3306 / 数据库" spellcheck="false" />
+              <span v-if="portSearch" class="dim">匹配 {{ filteredBuiltin.length + filteredExtra.length }} 项</span>
+              <button v-if="portSearch" class="btn ghost btn-sm" @click="portSearch = ''">清除</button>
+            </div>
+            <div class="port-grid">
+              <button v-for="p in filteredBuiltin"
+                :key="p.port" class="port-chip" :class="{ off: !portEnabled(p.port) }"
+                :title="portEnabled(p.port) ? '点击禁用此端口' : '点击启用此端口'" @click="togglePort(p.port)">
+                <span class="port-num">{{ p.port }}</span><span class="port-name">{{ p.name }}</span>
+              </button>
+              <span v-if="!currentBuiltin.length" class="dim">端口清单加载中…</span>
+              <span v-else-if="!filteredBuiltin.length" class="dim">没有匹配的内置端口</span>
+            </div>
+            <div class="port-extra">
+              <div class="port-extra-title">自定义端口（附加到当前模式；端口可用逗号分隔多个，服务名可选）</div>
+              <div class="port-extra-add">
+                <input class="setting-input port-extra-port" type="text" v-model.trim="extraPortInput"
+                  placeholder="端口，如 8081" spellcheck="false" @keyup.enter="addExtraPorts" />
+                <input class="setting-input port-extra-name" type="text" v-model.trim="extraNameInput"
+                  placeholder="服务名（可选），如 业务网关" spellcheck="false" @keyup.enter="addExtraPorts" />
+                <button class="btn ghost btn-sm" :disabled="!extraPortInput" @click="addExtraPorts">添加</button>
+              </div>
+              <div class="port-extra-list">
+                <span v-for="e in filteredExtra" :key="e.port" class="port-chip extra" :title="extraNameOf(e)">
+                  <span class="port-num">{{ e.port }}</span><span class="port-name">{{ extraNameOf(e) }}</span>
+                  <span class="port-x" title="移除" @click="removeExtra(e.port)">×</span>
+                </span>
+                <span v-if="!currentPortSel().extra.length" class="dim">无</span>
+                <span v-else-if="!filteredExtra.length" class="dim">没有匹配的自定义端口</span>
+              </div>
+            </div>
           </div>
 
           <div class="setting-section-title">系统</div>
@@ -1068,6 +1207,30 @@ input.num { width: 80px; flex: none; }
 .segmented button + button { border-left: 1px solid var(--border); }
 .segmented button:hover { color: var(--text); }
 .segmented button.active { background: var(--brand); color: var(--brand-text); font-weight: 500; }
+.portset-editor { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-top: 4px; }
+.portset-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.portset-head .segmented button { padding: 5px 12px; font-size: 12px; }
+.portset-search { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.portset-search .setting-input { width: auto !important; flex: 1 1 auto !important; max-width: 280px; }
+.port-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 4px;
+  max-height: 200px; overflow-y: auto; padding: 2px; }
+.port-chip { display: flex; align-items: center; gap: 6px; text-align: left; font-size: 12px; min-width: 0;
+  padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--input-bg); color: var(--text); cursor: pointer; }
+.port-chip:hover { border-color: var(--brand); }
+.port-chip.off { opacity: .42; background: transparent; }
+.port-chip.off .port-num { text-decoration: line-through; }
+.port-num { font-family: var(--mono, ui-monospace, monospace); font-weight: 600; flex: none; }
+.port-name { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.port-chip.extra { cursor: default; border-color: var(--brand); }
+.port-x { margin-left: auto; color: var(--text-dim); cursor: pointer; font-size: 14px; line-height: 1; flex: none; }
+.port-x:hover { color: var(--danger-text); }
+.port-extra { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px; }
+.port-extra-title { font-size: 12px; font-weight: 500; color: var(--text-dim); margin-bottom: 6px; }
+.port-extra-add { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.port-extra-add .port-extra-port { width: 110px !important; }
+.port-extra-add .port-extra-name { width: 210px !important; }
+.port-extra-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .data-path { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px;
   background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; }
 .data-path-text { font-size: 12px; word-break: break-all; }

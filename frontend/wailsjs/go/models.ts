@@ -97,6 +97,52 @@ export namespace model {
 		    return a;
 		}
 	}
+	export class PortInfo {
+	    port: number;
+	    name: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PortInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.port = source["port"];
+	        this.name = source["name"];
+	    }
+	}
+	export class BuiltinPorts {
+	    fast: PortInfo[];
+	    deep: PortInfo[];
+	
+	    static createFrom(source: any = {}) {
+	        return new BuiltinPorts(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fast = this.convertValues(source["fast"], PortInfo);
+	        this.deep = this.convertValues(source["deep"], PortInfo);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class CleanupOptions {
 	    olderThanDays: number;
 	    removeOffline: boolean;
@@ -159,6 +205,39 @@ export namespace model {
 	        this.skipped = source["skipped"];
 	    }
 	}
+	
+	export class PortSelection {
+	    disabled: number[];
+	    extra: PortInfo[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PortSelection(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.disabled = source["disabled"];
+	        this.extra = this.convertValues(source["extra"], PortInfo);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class ScanRequest {
 	    targets: string[];
 	    ports: number[];
@@ -189,6 +268,8 @@ export namespace model {
 	    defaultMode: string;
 	    defaultConcurrency: number;
 	    defaultPorts: string;
+	    fastPorts: PortSelection;
+	    deepPorts: PortSelection;
 	    closeToTray: boolean;
 	    notifyOnFinish: boolean;
 	    autoStart: boolean;
@@ -206,10 +287,30 @@ export namespace model {
 	        this.defaultMode = source["defaultMode"];
 	        this.defaultConcurrency = source["defaultConcurrency"];
 	        this.defaultPorts = source["defaultPorts"];
+	        this.fastPorts = this.convertValues(source["fastPorts"], PortSelection);
+	        this.deepPorts = this.convertValues(source["deepPorts"], PortSelection);
 	        this.closeToTray = source["closeToTray"];
 	        this.notifyOnFinish = source["notifyOnFinish"];
 	        this.autoStart = source["autoStart"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class TaskMeta {
 	    taskId: string;
