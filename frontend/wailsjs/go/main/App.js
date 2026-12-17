@@ -26,8 +26,24 @@ export function GetChanges(arg1) {
   return window['go']['main']['App']['GetChanges'](arg1);
 }
 
+export function GetDashboardStats() {
+  return window['go']['main']['App']['GetDashboardStats']();
+}
+
 export function GetDataInfo() {
   return window['go']['main']['App']['GetDataInfo']();
+}
+
+export function GetRiskFindings() {
+  return window['go']['main']['App']['GetRiskFindings']();
+}
+
+export function GetRiskSummary() {
+  return window['go']['main']['App']['GetRiskSummary']();
+}
+
+export function GetScheduleStatus() {
+  return window['go']['main']['App']['GetScheduleStatus']();
 }
 
 export function GetSettings() {
@@ -60,4 +76,8 @@ export function StartScan(arg1) {
 
 export function StopScan() {
   return window['go']['main']['App']['StopScan']();
+}
+
+export function UpdateAssetMeta(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['UpdateAssetMeta'](arg1, arg2, arg3, arg4);
 }

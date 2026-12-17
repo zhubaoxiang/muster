@@ -28,6 +28,12 @@ type App struct {
 	initErr error // 数据库打开失败时保存原因，供所有绑定方法直接返回
 	mu      sync.Mutex
 	cancel  context.CancelFunc
+
+	// 定时巡检（P1-b）：nextScheduleAt 为下次触发时间，scheduleErr 记录最近错误，
+	// scheduleStop 用于在 shutdown 时停止调度循环。
+	nextScheduleAt *time.Time
+	scheduleErr    string
+	scheduleStop   chan struct{}
 }
 
 func NewApp() *App {
@@ -70,6 +76,8 @@ func (a *App) startup(ctx context.Context) {
 	}
 	// 启动系统托盘（异步，独立于 Wails 主窗口消息循环）
 	a.startTray()
+	// 启动定时巡检调度循环（按设置里的开关/周期执行，改设置即时生效）
+	a.startScheduler()
 }
 
 // applyNativeTheme 切换系统标题栏明暗主题（仅影响原生窗口边框/标题栏，不影响 WebView 内容）
@@ -90,6 +98,7 @@ func (a *App) SetTheme(theme string) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.stopScheduler()
 	if ctx != nil {
 		runtime.CleanupNotifications(ctx)
 	}
@@ -189,6 +198,7 @@ func (a *App) StartScan(req model.ScanRequest) (string, error) {
 	eng := engine.NewWithPortSets(g, a.store, settings.MaxRate, settings.FastPorts, settings.DeepPorts)
 	go func() {
 		lastFound := 0
+		changesFound := 0
 		notified := false
 		notify := func(errMsg string) {
 			if notified {
@@ -196,6 +206,8 @@ func (a *App) StartScan(req model.ScanRequest) (string, error) {
 			}
 			notified = true
 			a.notifyScanEnd(taskID, lastFound, errMsg)
+			// 变更告警独立于「扫描完成」通知，受 notifyOnChanges 单独控制
+			a.notifyChangesIfEnabled(taskID, changesFound)
 		}
 		defer func() {
 			if r := recover(); r != nil {
@@ -212,6 +224,10 @@ func (a *App) StartScan(req model.ScanRequest) (string, error) {
 		eng.Run(ctx, taskID, req, func(p model.Progress) {
 			if p.Found > lastFound {
 				lastFound = p.Found
+			}
+			// 引擎在 ComputeChanges 后发出 stage=changes 的事件，Found 即变更条数
+			if p.Stage == "changes" {
+				changesFound = p.Found
 			}
 			runtime.EventsEmit(a.ctx, "scan:progress", p)
 			switch p.Stage {

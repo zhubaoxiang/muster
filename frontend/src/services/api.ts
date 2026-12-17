@@ -1,4 +1,4 @@
-import type { Asset, AssetChange, BuiltinPorts, CleanupOptions, CleanupResult, DataInfo, ImportResult, Progress, ScanRequest, Settings, TaskMeta, Theme } from '../types'
+import type { Asset, AssetChange, AssetMeta, BuiltinPorts, CleanupOptions, CleanupResult, DashboardStats, DataInfo, ImportResult, Progress, RiskFinding, RiskSummary, ScanRequest, ScheduleStatus, Settings, TaskMeta, Theme } from '../types'
 
 // Go 侧 Wails 绑定接口（wails build/dev 时由 wailsjs 自动生成）
 type GoApp = {
@@ -17,6 +17,11 @@ type GoApp = {
   OpenDataDir(): Promise<void>
   BackupDatabase(): Promise<string>
   CleanupData(opts: CleanupOptions): Promise<CleanupResult>
+  UpdateAssetMeta(host: string, port: number, scheme: string, meta: AssetMeta): Promise<void>
+  GetDashboardStats(): Promise<DashboardStats>
+  GetRiskFindings(): Promise<RiskFinding[]>
+  GetRiskSummary(): Promise<RiskSummary>
+  GetScheduleStatus(): Promise<ScheduleStatus>
 }
 
 declare global {
@@ -119,7 +124,8 @@ const mockApp: GoApp = {
       const now = new Date().toISOString()
       const mk = (suffix: number, port: number, scheme: string, status: number, title: string, server: string, fp: string[]): Asset => ({
         id: suffix, host: `${baseIP}.${suffix}`, port, scheme, status, title, server, fingerprint: fp,
-        taskId, firstSeen: now, lastSeen: now
+        taskId, firstSeen: now, lastSeen: now,
+        group: '', owner: '', importance: '', note: '', riskLevel: '', riskTags: []
       })
       const fake: Asset[] = [
         mk(1, 80, 'http', 200, '路由器管理登录', 'nginx', ['Nginx', 'Login-Form']),
@@ -173,7 +179,8 @@ const mockApp: GoApp = {
       whitelist: '', allowPublic: false, maxRate: 200, theme: 'light',
       defaultMode: 'fast', defaultConcurrency: 50, defaultPorts: '',
       fastPorts: { disabled: [], extra: [] }, deepPorts: { disabled: [], extra: [] },
-      closeToTray: true, notifyOnFinish: true, autoStart: false
+      closeToTray: true, notifyOnFinish: true, autoStart: false,
+      notifyOnChanges: true, scheduleEnabled: false, scheduleIntervalH: 24, scheduleMode: 'fast'
     }
   },
   async GetBuiltinPorts(): Promise<BuiltinPorts> {
@@ -202,6 +209,44 @@ const mockApp: GoApp = {
   async BackupDatabase(): Promise<string> { return '' },
   async CleanupData(opts: CleanupOptions): Promise<CleanupResult> {
     return { tasks: 0, changes: 0, offlineAssets: 0 }
+  },
+  async UpdateAssetMeta(host: string, port: number, scheme: string, meta: AssetMeta): Promise<void> {
+    const a = mockAssets.find(x => x.host === host && x.port === port && x.scheme === scheme)
+    if (a) Object.assign(a, meta)
+  },
+  async GetDashboardStats(): Promise<DashboardStats> {
+    const list = mockAssets
+    const hosts = new Set(list.map(a => a.host))
+    const ports = new Set(list.map(a => a.port))
+    const countBy = (vals: string[]) => {
+      const m = new Map<string, number>()
+      vals.forEach(v => m.set(v, (m.get(v) || 0) + 1))
+      return [...m.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count)
+    }
+    const risks = mockRiskFindings()
+    return {
+      totalAssets: list.length, totalHosts: hosts.size, totalPorts: ports.size,
+      schemeDist: countBy(list.map(a => a.scheme || 'other')),
+      topPorts: countBy(list.map(a => String(a.port))).slice(0, 10),
+      topServers: countBy(list.filter(a => a.server).map(a => a.server)).slice(0, 10),
+      topGroups: countBy(list.map(a => a.group || '未分组')).slice(0, 10),
+      riskDist: [
+        { name: '高危', count: risks.filter(r => r.level === 'high').length },
+        { name: '中危', count: risks.filter(r => r.level === 'medium').length },
+        { name: '低危', count: risks.filter(r => r.level === 'low').length },
+      ],
+      importanceDist: countBy(list.map(a => a.importance || '未标注')),
+      changeTrend: mockTrend(14), taskTrend: mockTrend(14),
+      recentChanges: mockChanges.length,
+    }
+  },
+  async GetRiskFindings(): Promise<RiskFinding[]> { return mockRiskFindings() },
+  async GetRiskSummary(): Promise<RiskSummary> {
+    const r = mockRiskFindings()
+    return { high: r.filter(x => x.level === 'high').length, medium: r.filter(x => x.level === 'medium').length, low: r.filter(x => x.level === 'low').length, total: r.length }
+  },
+  async GetScheduleStatus(): Promise<ScheduleStatus> {
+    return { enabled: false, intervalH: 24, mode: 'fast', nextRun: '', lastError: '' }
   }
 }
 
@@ -219,6 +264,28 @@ const mockTasks: TaskMeta[] = [{
   portsOpen: 34, assetsFound: 9,
   startedAt: new Date(Date.now() - 300000).toISOString(), finishedAt: new Date().toISOString()
 }]
+
+// 演示风险数据：基于 mockAssets 里几台主机做简单规则演示（与真机 ai 规则口径一致）
+function mockRiskFindings(): RiskFinding[] {
+  const out: RiskFinding[] = []
+  for (const a of mockAssets) {
+    if (a.port === 3306) out.push({ id: a.id, host: a.host, port: a.port, scheme: a.scheme, level: 'high', title: 'MySQL 数据库暴露', detail: '确认是否必须对外，限制来源 IP 并启用强密码', evidence: `端口 ${a.port}`, tags: ['MySQL', '敏感服务'] })
+    else if (a.port === 6379) out.push({ id: a.id, host: a.host, port: a.port, scheme: a.scheme, level: 'high', title: 'Redis 缓存暴露', detail: 'Redis 默认无认证，务必限制来源并开启鉴权', evidence: `端口 ${a.port}`, tags: ['Redis'] })
+    else if (a.port === 8080 || a.port === 9090) out.push({ id: a.id, host: a.host, port: a.port, scheme: a.scheme, level: 'medium', title: '管理后台暴露', detail: '建议限制来源或置于内网', evidence: `端口 ${a.port}`, tags: ['管理后台'] })
+  }
+  return out
+}
+
+// 演示趋势数据：近 days 天，随机但稳定的小数值
+function mockTrend(days: number): { day: string; count: number }[] {
+  const out: { day: string; count: number }[] = []
+  const today = new Date()
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(today.getTime() - i * 86400000)
+    out.push({ day: d.toISOString().slice(0, 10), count: (i * 7 + 3) % 9 })
+  }
+  return out
+}
 
 let mockAssets: Asset[] = []
 const mockEmitter = {
@@ -296,6 +363,26 @@ export const api: GoApp = {
   CleanupData(opts) {
     const a = nativeApp()
     return a ? a.CleanupData(opts) : mockApp.CleanupData(opts)
+  },
+  UpdateAssetMeta(host, port, scheme, meta) {
+    const a = nativeApp()
+    return a ? a.UpdateAssetMeta(host, port, scheme, meta) : mockApp.UpdateAssetMeta(host, port, scheme, meta)
+  },
+  GetDashboardStats() {
+    const a = nativeApp()
+    return a ? a.GetDashboardStats() : mockApp.GetDashboardStats()
+  },
+  GetRiskFindings() {
+    const a = nativeApp()
+    return asList(a ? a.GetRiskFindings() : mockApp.GetRiskFindings())
+  },
+  GetRiskSummary() {
+    const a = nativeApp()
+    return a ? a.GetRiskSummary() : mockApp.GetRiskSummary()
+  },
+  GetScheduleStatus() {
+    const a = nativeApp()
+    return a ? a.GetScheduleStatus() : mockApp.GetScheduleStatus()
   }
 }
 

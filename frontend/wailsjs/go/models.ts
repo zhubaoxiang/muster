@@ -14,6 +14,12 @@ export namespace model {
 	    firstSeen: any;
 	    // Go type: time
 	    lastSeen: any;
+	    group: string;
+	    owner: string;
+	    importance: string;
+	    note: string;
+	    riskLevel?: string;
+	    riskTags?: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new Asset(source);
@@ -32,6 +38,12 @@ export namespace model {
 	        this.taskId = source["taskId"];
 	        this.firstSeen = this.convertValues(source["firstSeen"], null);
 	        this.lastSeen = this.convertValues(source["lastSeen"], null);
+	        this.group = source["group"];
+	        this.owner = source["owner"];
+	        this.importance = source["importance"];
+	        this.note = source["note"];
+	        this.riskLevel = source["riskLevel"];
+	        this.riskTags = source["riskTags"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -96,6 +108,24 @@ export namespace model {
 		    }
 		    return a;
 		}
+	}
+	export class AssetMeta {
+	    group: string;
+	    owner: string;
+	    importance: string;
+	    note: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AssetMeta(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.group = source["group"];
+	        this.owner = source["owner"];
+	        this.importance = source["importance"];
+	        this.note = source["note"];
+	    }
 	}
 	export class PortInfo {
 	    port: number;
@@ -173,6 +203,86 @@ export namespace model {
 	        this.offlineAssets = source["offlineAssets"];
 	    }
 	}
+	export class DayCount {
+	    day: string;
+	    count: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DayCount(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.day = source["day"];
+	        this.count = source["count"];
+	    }
+	}
+	export class NameCount {
+	    name: string;
+	    count: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new NameCount(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.count = source["count"];
+	    }
+	}
+	export class DashboardStats {
+	    totalAssets: number;
+	    totalHosts: number;
+	    totalPorts: number;
+	    schemeDist: NameCount[];
+	    topPorts: NameCount[];
+	    topServers: NameCount[];
+	    topGroups: NameCount[];
+	    riskDist: NameCount[];
+	    importanceDist: NameCount[];
+	    changeTrend: DayCount[];
+	    taskTrend: DayCount[];
+	    recentChanges: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DashboardStats(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.totalAssets = source["totalAssets"];
+	        this.totalHosts = source["totalHosts"];
+	        this.totalPorts = source["totalPorts"];
+	        this.schemeDist = this.convertValues(source["schemeDist"], NameCount);
+	        this.topPorts = this.convertValues(source["topPorts"], NameCount);
+	        this.topServers = this.convertValues(source["topServers"], NameCount);
+	        this.topGroups = this.convertValues(source["topGroups"], NameCount);
+	        this.riskDist = this.convertValues(source["riskDist"], NameCount);
+	        this.importanceDist = this.convertValues(source["importanceDist"], NameCount);
+	        this.changeTrend = this.convertValues(source["changeTrend"], DayCount);
+	        this.taskTrend = this.convertValues(source["taskTrend"], DayCount);
+	        this.recentChanges = source["recentChanges"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class DataInfo {
 	    path: string;
 	    sizeBytes: number;
@@ -187,6 +297,7 @@ export namespace model {
 	        this.sizeBytes = source["sizeBytes"];
 	    }
 	}
+	
 	export class ImportResult {
 	    file: string;
 	    targets: string[];
@@ -205,6 +316,7 @@ export namespace model {
 	        this.skipped = source["skipped"];
 	    }
 	}
+	
 	
 	export class PortSelection {
 	    disabled: number[];
@@ -238,6 +350,52 @@ export namespace model {
 		    return a;
 		}
 	}
+	export class RiskFinding {
+	    id: number;
+	    host: string;
+	    port: number;
+	    scheme: string;
+	    level: string;
+	    title: string;
+	    detail: string;
+	    evidence: string;
+	    tags: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new RiskFinding(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.scheme = source["scheme"];
+	        this.level = source["level"];
+	        this.title = source["title"];
+	        this.detail = source["detail"];
+	        this.evidence = source["evidence"];
+	        this.tags = source["tags"];
+	    }
+	}
+	export class RiskSummary {
+	    high: number;
+	    medium: number;
+	    low: number;
+	    total: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RiskSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.high = source["high"];
+	        this.medium = source["medium"];
+	        this.low = source["low"];
+	        this.total = source["total"];
+	    }
+	}
 	export class ScanRequest {
 	    targets: string[];
 	    ports: number[];
@@ -260,6 +418,26 @@ export namespace model {
 	        this.fullRange = source["fullRange"];
 	    }
 	}
+	export class ScheduleStatus {
+	    enabled: boolean;
+	    intervalH: number;
+	    mode: string;
+	    nextRun: string;
+	    lastError: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduleStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.intervalH = source["intervalH"];
+	        this.mode = source["mode"];
+	        this.nextRun = source["nextRun"];
+	        this.lastError = source["lastError"];
+	    }
+	}
 	export class Settings {
 	    whitelist: string;
 	    allowPublic: boolean;
@@ -273,6 +451,10 @@ export namespace model {
 	    closeToTray: boolean;
 	    notifyOnFinish: boolean;
 	    autoStart: boolean;
+	    notifyOnChanges: boolean;
+	    scheduleEnabled: boolean;
+	    scheduleIntervalH: number;
+	    scheduleMode: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -292,6 +474,10 @@ export namespace model {
 	        this.closeToTray = source["closeToTray"];
 	        this.notifyOnFinish = source["notifyOnFinish"];
 	        this.autoStart = source["autoStart"];
+	        this.notifyOnChanges = source["notifyOnChanges"];
+	        this.scheduleEnabled = source["scheduleEnabled"];
+	        this.scheduleIntervalH = source["scheduleIntervalH"];
+	        this.scheduleMode = source["scheduleMode"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

@@ -144,8 +144,17 @@ func (s *Store) migrate() error {
 			task_id TEXT NOT NULL DEFAULT '',
 			first_seen TEXT NOT NULL,
 			last_seen TEXT NOT NULL,
+			grp TEXT NOT NULL DEFAULT '',
+			owner TEXT NOT NULL DEFAULT '',
+			importance TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT '',
 			UNIQUE(host, port, scheme)
 		)`,
+		// 老库补列（幂等）：忽略「duplicate column」错误
+		`ALTER TABLE assets ADD COLUMN grp TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE assets ADD COLUMN owner TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE assets ADD COLUMN importance TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE assets ADD COLUMN note TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_assets_task ON assets(task_id)`,
 		`CREATE TABLE IF NOT EXISTS settings (
 			key TEXT PRIMARY KEY,
@@ -189,6 +198,13 @@ func (s *Store) migrate() error {
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
+			// ALTER ADD COLUMN 在列已存在（新库或已迁移过的库）时报 duplicate column，
+			// 这是幂等迁移的预期情况，忽略；其余错误视为失败。
+			if strings.HasPrefix(q, "ALTER TABLE") &&
+				(strings.Contains(strings.ToLower(err.Error()), "duplicate column") ||
+					strings.Contains(strings.ToLower(err.Error()), "already exists")) {
+				continue
+			}
 			return fmt.Errorf("建表失败: %w", err)
 		}
 	}
@@ -206,6 +222,8 @@ func (s *Store) UpsertAssets(assets []model.Asset) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// 注意：INSERT 列与 ON CONFLICT 更新列都不含 grp/owner/importance/note——
+	// 这四个是人工标注，重扫时绝不能被探测结果覆盖（新资产走 DEFAULT ''）。
 	stmt, err := tx.Prepare(`INSERT INTO assets
 		(host, port, scheme, status, title, server, fingerprint, task_id, first_seen, last_seen)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -237,7 +255,7 @@ func (s *Store) UpsertAssets(assets []model.Asset) error {
 
 func (s *Store) ListAssets(limit int) ([]model.Asset, error) {
 	rows, err := s.db.Query(`SELECT id, host, port, scheme, status, title, server,
-		fingerprint, task_id, first_seen, last_seen
+		fingerprint, task_id, first_seen, last_seen, grp, owner, importance, note
 		FROM assets ORDER BY last_seen DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -252,7 +270,7 @@ func (s *Store) ListAssets(limit int) ([]model.Asset, error) {
 		var fp, fs, ls string
 		// modernc/sqlite 返回 TEXT 为 string，手动解析为 time.Time
 		if err := rows.Scan(&a.ID, &a.Host, &a.Port, &a.Scheme, &a.Status, &a.Title,
-			&a.Server, &fp, &a.TaskID, &fs, &ls); err != nil {
+			&a.Server, &fp, &a.TaskID, &fs, &ls, &a.Group, &a.Owner, &a.Importance, &a.Note); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(fp), &a.Fingerprint)
@@ -264,6 +282,14 @@ func (s *Store) ListAssets(limit int) ([]model.Asset, error) {
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// UpdateAssetMeta 更新单条资产的人工标注字段。按 (host, port, scheme) 定位，
+// 与 AssetKey 唯一键一致。只改这四个标注列，不触碰探测数据。
+func (s *Store) UpdateAssetMeta(host string, port int, scheme string, m model.AssetMeta) error {
+	_, err := s.db.Exec(`UPDATE assets SET grp=?, owner=?, importance=?, note=?
+		WHERE host=? AND port=? AND scheme=?`, m.Group, m.Owner, m.Importance, m.Note, host, port, scheme)
+	return err
 }
 
 // AssetKey 资产唯一键，与 assets 表的 UNIQUE(host, port, scheme) 对应。
@@ -541,6 +567,18 @@ func (s *Store) GetSettings() (model.Settings, error) {
 		if _, ok := present["notifyOnFinish"]; !ok {
 			out.NotifyOnFinish = true
 		}
+		if _, ok := present["notifyOnChanges"]; !ok {
+			out.NotifyOnChanges = true
+		}
+		if _, ok := present["scheduleEnabled"]; !ok {
+			out.ScheduleEnabled = false
+		}
+		if _, ok := present["scheduleIntervalH"]; !ok {
+			out.ScheduleIntervalH = 24
+		}
+		if _, ok := present["scheduleMode"]; !ok {
+			out.ScheduleMode = "fast"
+		}
 	}
 	normalizeSettings(&out)
 	return out, nil
@@ -551,7 +589,8 @@ func defaultSettings() model.Settings {
 	return model.Settings{
 		MaxRate: 200, Theme: "light",
 		DefaultMode: "fast", DefaultConcurrency: 50,
-		CloseToTray: true, NotifyOnFinish: true,
+		CloseToTray: true, NotifyOnFinish: true, NotifyOnChanges: true,
+		ScheduleEnabled: false, ScheduleIntervalH: 24, ScheduleMode: "fast",
 		FastPorts: model.PortSelection{Disabled: []int{}, Extra: []model.PortInfo{}},
 		DeepPorts: model.PortSelection{Disabled: []int{}, Extra: []model.PortInfo{}},
 	}
@@ -573,6 +612,12 @@ func normalizeSettings(s *model.Settings) {
 	}
 	if s.DefaultConcurrency > s.MaxRate {
 		s.DefaultConcurrency = s.MaxRate
+	}
+	if s.ScheduleIntervalH < 1 || s.ScheduleIntervalH > 720 {
+		s.ScheduleIntervalH = 24
+	}
+	if s.ScheduleMode != "deep" {
+		s.ScheduleMode = "fast"
 	}
 	normalizePortSelection(&s.FastPorts)
 	normalizePortSelection(&s.DeepPorts)

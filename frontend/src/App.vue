@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, isNativeNow, onProgress } from './services/api'
-import type { Asset, AssetChange, BuiltinPorts, PortInfo, PortSelection, Progress, Settings, TaskMeta, Theme } from './types'
+import type { Asset, AssetChange, AssetMeta, BuiltinPorts, DashboardStats, PortInfo, PortSelection, Progress, RiskFinding, RiskSummary, ScheduleStatus, Settings, TaskMeta, Theme } from './types'
 import InfoTip from './components/InfoTip.vue'
 import logoLight from './assets/logo.png'
 
@@ -9,7 +9,8 @@ const defaultSettings: Settings = {
   whitelist: '', allowPublic: false, maxRate: 200, theme: 'light',
   defaultMode: 'fast', defaultConcurrency: 50, defaultPorts: '',
   fastPorts: { disabled: [], extra: [] }, deepPorts: { disabled: [], extra: [] },
-  closeToTray: true, notifyOnFinish: true, autoStart: false
+  closeToTray: true, notifyOnFinish: true, autoStart: false,
+  notifyOnChanges: true, scheduleEnabled: false, scheduleIntervalH: 24, scheduleMode: 'fast'
 }
 const settings = ref<Settings>({ ...defaultSettings })
 const showSettings = ref(true)
@@ -93,6 +94,8 @@ async function saveSettingsModal() {
   next.defaultConcurrency = Math.min(next.maxRate, Math.max(1, Number(next.defaultConcurrency) || 50))
   next.defaultMode = next.defaultMode === 'deep' ? 'deep' : 'fast'
   next.theme = next.theme === 'dark' ? 'dark' : 'light'
+  next.scheduleIntervalH = Math.min(720, Math.max(1, Number(next.scheduleIntervalH) || 24))
+  next.scheduleMode = next.scheduleMode === 'deep' ? 'deep' : 'fast'
   savingSettings.value = true
   try {
     await api.SaveSettings(next)
@@ -101,6 +104,7 @@ async function saveSettingsModal() {
     form.mode = next.defaultMode
     form.concurrency = next.defaultConcurrency
     showSettingsModal.value = false
+    loadSchedule()
   } catch (e: any) {
     settingsError.value = `保存设置失败: ${e?.message ?? e}`
   } finally {
@@ -190,7 +194,12 @@ const progress = ref<Progress>({ taskId: '', stage: '', done: 0, total: 0, found
 const assets = ref<Asset[]>([])
 const tasks = ref<TaskMeta[]>([])
 const changes = ref<AssetChange[]>([])
-const activeTab = ref<'assets' | 'changes' | 'tasks'>('assets')
+const activeTab = ref<'dashboard' | 'assets' | 'risks' | 'changes' | 'tasks'>('dashboard')
+const dashboard = ref<DashboardStats | null>(null)
+const riskFindings = ref<RiskFinding[]>([])
+const riskSummary = ref<RiskSummary>({ high: 0, medium: 0, low: 0, total: 0 })
+const scheduleStatus = ref<ScheduleStatus | null>(null)
+const riskLevelFilter = ref('all')
 const selectedTaskId = ref('') // 空 = 全部任务
 const searchText = ref('')
 const protocolFilter = ref('all')
@@ -416,6 +425,12 @@ const changeLabel: Record<string, string> = { added: '新增', changed: '变更'
 
 // 各标签页的说明文字（放在标签栏右侧的问号提示里）
 const tabTip = computed(() => {
+  if (activeTab.value === 'dashboard') {
+    return '聚合展示资产总量、协议/端口/服务分布、业务分组与近 14 天变更趋势，数据来自本机历史探测。'
+  }
+  if (activeTab.value === 'risks') {
+    return '基于端口与指纹的本地规则识别：数据库/缓存暴露、管理后台、默认口令候选等。仅为配置核查提示，不等于漏洞验证。'
+  }
   if (activeTab.value === 'changes') {
     return '每次探测自动对比上一轮快照，只记录新增、内容变化与下线的资产；被取消的探测不产生记录。'
   }
@@ -446,6 +461,9 @@ onMounted(async () => {
     refreshAssets()
     loadTasks()
     loadChanges()
+    loadDashboard()
+    loadRisks()
+    loadSchedule()
   }, 500)
   setTimeout(() => clearInterval(poll), 20000)
 
@@ -466,14 +484,20 @@ onMounted(async () => {
     }
     if (p.stage === 'finished' || p.stage === 'summary') {
       scanning.value = false
+      selectedTaskId.value = '' // 扫描完成后回到「全部任务」，确保新资产可见
       refreshAssets()
       loadTasks()
       loadChanges()
+      loadDashboard()
+      loadRisks()
     }
   })
   refreshAssets()
   loadTasks()
   loadChanges()
+  loadDashboard()
+  loadRisks()
+  loadSchedule()
 })
 
 onUnmounted(() => {
@@ -602,6 +626,21 @@ async function refreshAssets() {
   refreshing.value = true
   try {
     const list = await api.GetAssets(500)
+    // 风险等级由规则实时计算：真机 GetAssets 不含 riskLevel，这里用风险列表按 host:port 回填高亮
+    try {
+      const risks = await api.GetRiskFindings()
+      const riskByKey = new Map<string, string>()
+      for (const f of risks) {
+        const key = `${f.host}:${f.port}`
+        const rank: Record<string, number> = { high: 3, medium: 2, low: 1 }
+        if (!riskByKey.has(key) || rank[f.level] > rank[riskByKey.get(key) || 0]) {
+          riskByKey.set(key, f.level)
+        }
+      }
+      for (const a of list) {
+        a.riskLevel = (riskByKey.get(`${a.host}:${a.port}`) || '') as Asset['riskLevel']
+      }
+    } catch (e) { /* 风险回填失败不影响资产展示 */ }
     assets.value = list
     refreshNote.value = `已加载 ${list.length} 条（${new Date().toLocaleTimeString()}）`
     errorMsg.value = ''
@@ -616,9 +655,6 @@ async function refreshAssets() {
 async function loadTasks() {
   try {
     tasks.value = await api.GetTasks()
-    if (!selectedTaskId.value && tasks.value.length) {
-      selectedTaskId.value = tasks.value[0].taskId // 默认聚焦最近一次任务
-    }
   } catch (e) { /* 任务历史不可用时不影响主流程 */ }
 }
 
@@ -626,6 +662,35 @@ async function loadChanges() {
   try {
     changes.value = await api.GetChanges(200)
   } catch (e) { /* 变更记录不可用时不影响主流程 */ }
+}
+
+async function loadDashboard() {
+  try {
+    dashboard.value = await api.GetDashboardStats()
+  } catch (e) { /* 大盘数据不可用时不影响主流程 */ }
+}
+
+async function loadRisks() {
+  try {
+    riskFindings.value = await api.GetRiskFindings()
+    riskSummary.value = await api.GetRiskSummary()
+  } catch (e) { /* 风险数据不可用时不影响主流程 */ }
+}
+
+async function loadSchedule() {
+  try {
+    scheduleStatus.value = await api.GetScheduleStatus()
+  } catch (e) { /* 定时状态不可用时不影响主流程 */ }
+}
+
+// 保存资产人工标注（失焦即存）
+async function saveAssetMeta(a: Asset) {
+  const meta: AssetMeta = { group: a.group || '', owner: a.owner || '', importance: a.importance || '', note: a.note || '' }
+  try {
+    await api.UpdateAssetMeta(a.host, a.port, a.scheme, meta)
+  } catch (e: any) {
+    errorMsg.value = `保存标注失败: ${e?.message ?? e}`
+  }
 }
 
 function resetFilters() {
@@ -641,15 +706,75 @@ function selectTask(id: string) {
   activeTab.value = 'assets'
 }
 
-function switchTab(tab: 'assets' | 'changes' | 'tasks') {
+function switchTab(tab: 'dashboard' | 'assets' | 'risks' | 'changes' | 'tasks') {
   activeTab.value = tab
+  if (tab === 'dashboard') loadDashboard()
+  if (tab === 'risks') loadRisks()
   if (tab === 'changes') loadChanges()
   if (tab === 'tasks') loadTasks()
 }
 
+
 function fmtTime(s: string): string {
   return s ? s.slice(0, 19).replace('T', ' ') : '—'
 }
+
+// ---- 大盘图表辅助（纯 SVG/CSS，零依赖）----
+// 协调色板：深浅主题下都清晰，按序取色
+const CHART_COLORS = ['#3b82f6', '#06b6d4', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899', '#6366f1', '#14b8a6', '#f97316', '#84cc16']
+const RISK_COLORS: Record<string, string> = { '高危': '#ef4444', '中危': '#f59e0b', '低危': '#3b82f6' }
+
+function barWidth(count: number, list: { count: number }[]): string {
+  const max = Math.max(1, ...list.map(x => x.count))
+  return Math.max(4, Math.round(count / max * 100)) + '%'
+}
+
+function sparkHeight(count: number, list: { count: number }[]): string {
+  const max = Math.max(1, ...list.map(x => x.count))
+  return Math.max(6, Math.round(count / max * 100)) + '%'
+}
+
+// 折线图：把每日变更数映射为 SVG 坐标 + 平滑曲线 + 面积路径
+interface LinePoint { x: number; y: number; count: number; day: string }
+interface LineChart { pts: LinePoint[]; line: string; area: string; w: number; h: number }
+function buildLine(list: { day: string; count: number }[], w = 320, h = 112): LineChart | null {
+  if (!list.length) return null
+  const max = Math.max(1, ...list.map(x => x.count))
+  const padL = 8, padR = 8, padT = 14, padB = 8
+  const innerW = w - padL - padR, innerH = h - padT - padB
+  const pts: LinePoint[] = list.map((d, i) => ({
+    x: padL + (list.length === 1 ? innerW / 2 : i / (list.length - 1) * innerW),
+    y: padT + innerH - (d.count / max) * innerH,
+    count: d.count, day: d.day
+  }))
+  // 三次贝塞尔平滑：控制点取相邻点横向中点，纵向沿用端点（单调、不过冲）
+  let line = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`
+  for (let i = 1; i < pts.length; i++) {
+    const prev = pts[i - 1], cur = pts[i], mx = (prev.x + cur.x) / 2
+    line += ` C ${mx.toFixed(1)} ${prev.y.toFixed(1)}, ${mx.toFixed(1)} ${cur.y.toFixed(1)}, ${cur.x.toFixed(1)} ${cur.y.toFixed(1)}`
+  }
+  const area = `${line} L ${pts[pts.length - 1].x.toFixed(1)} ${h} L ${pts[0].x.toFixed(1)} ${h} Z`
+  return { pts, line, area, w, h }
+}
+const trendLine = computed(() => buildLine(dashboard.value?.changeTrend || []))
+
+// 风险指数：高危/中危/低危按 100/50/15 加权平均，0-100
+const riskIndex = computed(() => {
+  const r = dashboard.value?.riskDist || []
+  const total = r.reduce((s, x) => s + x.count, 0)
+  if (!total) return 0
+  const get = (n: string) => r.find(x => x.name === n)?.count || 0
+  return Math.min(100, Math.round((get('高危') * 100 + get('中危') * 50 + get('低危') * 15) / total))
+})
+// 半圆弧长 π*r（r=38）≈119.4，用于仪表盘进度
+const gaugeDash = computed(() => (riskIndex.value / 100 * 119.4).toFixed(1))
+const gaugeColor = computed(() => riskIndex.value >= 60 ? '#ef4444' : riskIndex.value >= 30 ? '#f59e0b' : '#10b981')
+const gaugeLabel = computed(() => riskIndex.value >= 60 ? '高风险' : riskIndex.value >= 30 ? '需关注' : riskIndex.value > 0 ? '较低' : '安全')
+
+const filteredRisks = computed(() => {
+  if (riskLevelFilter.value === 'all') return riskFindings.value
+  return riskFindings.value.filter(f => f.level === riskLevelFilter.value)
+})
 
 function duration(t: TaskMeta): string {
   if (!t.startedAt || !t.finishedAt) return '进行中'
@@ -819,8 +944,14 @@ function pct(): number {
     <div class="card grow">
       <div class="tabs">
         <div class="tabs-left">
+          <button :class="{ active: activeTab === 'dashboard' }" @click="switchTab('dashboard')">
+            概览大盘
+          </button>
           <button :class="{ active: activeTab === 'assets' }" @click="switchTab('assets')">
             资产列表 <span class="tab-count">{{ assets.length }}</span>
+          </button>
+          <button :class="{ active: activeTab === 'risks' }" @click="switchTab('risks')">
+            风险视角 <span class="tab-count risk" v-if="riskSummary.total">{{ riskSummary.total }}</span>
           </button>
           <button :class="{ active: activeTab === 'changes' }" @click="switchTab('changes')">
             变更记录 <span class="tab-count">{{ changes.length }}</span>
@@ -832,8 +963,171 @@ function pct(): number {
         <InfoTip v-if="tabTip" align="right" :text="tabTip" />
       </div>
 
+      <!-- 概览大盘 -->
+      <template v-if="activeTab === 'dashboard'">
+        <div v-if="dashboard" class="dash">
+          <div class="stat-cards">
+            <div class="stat-card sc-blue">
+              <div class="stat-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="7" cy="17" r="1" fill="currentColor" stroke="none"/></svg>
+              </div>
+              <div class="stat-body"><div class="stat-num">{{ dashboard.totalAssets }}</div><div class="stat-label">资产总数</div></div>
+            </div>
+            <div class="stat-card sc-teal">
+              <div class="stat-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+              </div>
+              <div class="stat-body"><div class="stat-num">{{ dashboard.totalHosts }}</div><div class="stat-label">存活主机</div></div>
+            </div>
+            <div class="stat-card sc-purple">
+              <div class="stat-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="var(--card-bg)"/><circle cx="15" cy="12" r="2" fill="var(--card-bg)"/><circle cx="11" cy="17" r="2" fill="var(--card-bg)"/></svg>
+              </div>
+              <div class="stat-body"><div class="stat-num">{{ dashboard.totalPorts }}</div><div class="stat-label">开放端口种类</div></div>
+            </div>
+            <div class="stat-card" :class="dashboard.recentChanges > 0 ? 'sc-amber' : 'sc-slate'">
+              <div class="stat-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v3M12 18v3M4.2 7.2l2.1 2.1M17.7 17.7l2.1 2.1M3 12h3M18 12h3M4.2 16.8l2.1-2.1M17.7 6.3l2.1-2.1"/><circle cx="12" cy="12" r="3"/></svg>
+              </div>
+              <div class="stat-body"><div class="stat-num">{{ dashboard.recentChanges }}</div><div class="stat-label">近 7 天变更</div></div>
+            </div>
+          </div>
+          <div class="dash-grid">
+            <!-- 风险等级分布：半圆仪表盘 + 分级条 -->
+            <div class="dash-panel">
+              <div class="dash-panel-title">风险等级分布 <InfoTip align="right" text="基于端口与指纹的本地规则识别，仅作配置核查提示，非漏洞验证。" /></div>
+              <div v-if="dashboard.riskDist.reduce((a,r)=>a+r.count,0) > 0" class="gauge-layout">
+                <div class="gauge-box">
+                  <svg viewBox="0 0 100 58" class="gauge-svg">
+                    <path d="M 12 52 A 38 38 0 0 1 88 52" class="gauge-track" />
+                    <path d="M 12 52 A 38 38 0 0 1 88 52" class="gauge-value" :stroke="gaugeColor" :stroke-dasharray="gaugeDash + ' 119.4'" />
+                  </svg>
+                  <div class="gauge-center"><b :style="{ color: gaugeColor }">{{ riskIndex }}</b><span>{{ gaugeLabel }}</span></div>
+                </div>
+                <div class="risk-levels">
+                  <div v-for="s in dashboard.riskDist" :key="s.name" class="risk-level-row">
+                    <span class="legend-dot" :style="{ background: RISK_COLORS[s.name] || '#94a3b8' }"></span>
+                    <span class="legend-name">{{ s.name }}</span>
+                    <div class="rl-track"><div class="rl-fill" :style="{ width: barWidth(s.count, dashboard.riskDist), background: RISK_COLORS[s.name] || '#94a3b8' }"></div></div>
+                    <b class="legend-val">{{ s.count }}</b>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="dash-empty"><span class="empty-glyph">◎</span>暂无风险数据</div>
+            </div>
+            <!-- 协议分布：柱状图 -->
+            <div class="dash-panel">
+              <div class="dash-panel-title">协议分布</div>
+              <div v-if="dashboard.schemeDist.length" class="col-chart">
+                <div v-for="(s, i) in dashboard.schemeDist" :key="s.name" class="col-chart-item" :title="`${s.name}: ${s.count}`">
+                  <b class="col-chart-num">{{ s.count }}</b>
+                  <div class="col-chart-bar" :style="{ height: sparkHeight(s.count, dashboard.schemeDist), background: CHART_COLORS[i % CHART_COLORS.length] }"></div>
+                  <span class="col-chart-label">{{ s.name }}</span>
+                </div>
+              </div>
+              <div v-else class="dash-empty"><span class="empty-glyph">◇</span>暂无资产</div>
+            </div>
+            <!-- 开放端口：榜单条 -->
+            <div class="dash-panel">
+              <div class="dash-panel-title">开放端口 <span class="title-sub">TOP 10</span></div>
+              <div v-if="dashboard.topPorts.length" class="rank-list">
+                <div v-for="(r, i) in dashboard.topPorts" :key="r.name" class="rank-row">
+                  <span class="rank-no" :class="'rk-' + (i < 3 ? i + 1 : 'x')">{{ i + 1 }}</span>
+                  <span class="legend-dot" :style="{ background: CHART_COLORS[(i + 2) % CHART_COLORS.length] }"></span>
+                  <span class="rank-label mono">{{ r.name }}</span>
+                  <div class="rank-track"><div class="rank-fill" :style="{ width: barWidth(r.count, dashboard.topPorts), background: CHART_COLORS[(i + 2) % CHART_COLORS.length] }"></div></div>
+                  <span class="rank-val">{{ r.count }}</span>
+                </div>
+              </div>
+              <div v-else class="dash-empty"><span class="empty-glyph">◇</span>暂无资产</div>
+            </div>
+            <!-- 服务 Top -->
+            <div class="dash-panel">
+              <div class="dash-panel-title">常见服务 <span class="title-sub">TOP 10</span></div>
+              <div v-if="dashboard.topServers.length" class="rank-list">
+                <div v-for="(r, i) in dashboard.topServers" :key="r.name" class="rank-row">
+                  <span class="rank-no" :class="'rk-' + (i < 3 ? i + 1 : 'x')">{{ i + 1 }}</span>
+                  <span class="legend-dot" :style="{ background: CHART_COLORS[(i + 2) % CHART_COLORS.length] }"></span>
+                  <span class="rank-label">{{ r.name }}</span>
+                  <div class="rank-track"><div class="rank-fill" :style="{ width: barWidth(r.count, dashboard.topServers), background: CHART_COLORS[(i + 2) % CHART_COLORS.length] }"></div></div>
+                  <span class="rank-val">{{ r.count }}</span>
+                </div>
+              </div>
+              <div v-else class="dash-empty"><span class="empty-glyph">◇</span>暂无服务数据</div>
+            </div>
+            <!-- 业务分组 -->
+            <div class="dash-panel">
+              <div class="dash-panel-title">业务分组 <InfoTip align="right" text="在资产列表里给资产标注分组后，这里会按分组聚合。" /></div>
+              <div v-if="dashboard.topGroups.length" class="rank-list">
+                <div v-for="(r, i) in dashboard.topGroups" :key="r.name" class="rank-row">
+                  <span class="rank-no" :class="'rk-' + (i < 3 ? i + 1 : 'x')">{{ i + 1 }}</span>
+                  <span class="rank-label">{{ r.name }}</span>
+                  <div class="rank-track"><div class="rank-fill" :style="{ width: barWidth(r.count, dashboard.topGroups), background: CHART_COLORS[(i + 4) % CHART_COLORS.length] }"></div></div>
+                  <span class="rank-val">{{ r.count }}</span>
+                </div>
+              </div>
+              <div v-else class="dash-empty"><span class="empty-glyph">◇</span>暂无标注，去资产列表给资产分组吧</div>
+            </div>
+            <!-- 变更趋势：折线图 -->
+            <div class="dash-panel">
+              <div class="dash-panel-title">变更趋势 <span class="title-sub">近 14 天</span></div>
+              <div v-if="trendLine" class="line-chart">
+                <svg :viewBox="`0 0 ${trendLine.w} ${trendLine.h}`" preserveAspectRatio="none" class="line-svg">
+                  <defs>
+                    <linearGradient id="lineArea" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.30" />
+                      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+                    </linearGradient>
+                  </defs>
+                  <line v-for="g in 4" :key="g" x1="0" :x2="trendLine.w" :y1="14 + (trendLine.h - 22) * (g - 1) / 3" :y2="14 + (trendLine.h - 22) * (g - 1) / 3" class="line-grid" />
+                  <path :d="trendLine.area" fill="url(#lineArea)" />
+                  <path :d="trendLine.line" class="line-path" />
+                  <g v-for="(p, i) in trendLine.pts" :key="i">
+                    <title>{{ p.day }}: {{ p.count }} 处变更</title>
+                    <circle :cx="p.x" :cy="p.y" :r="p.count > 0 ? 2.6 : 1.8" class="line-dot" :class="{ hot: p.count > 0 }" />
+                  </g>
+                </svg>
+                <div class="line-axis"><span>{{ dashboard.changeTrend[0]?.day?.slice(5) }}</span><span>{{ dashboard.changeTrend[Math.floor(dashboard.changeTrend.length/2)]?.day?.slice(5) }}</span><span>{{ dashboard.changeTrend[dashboard.changeTrend.length-1]?.day?.slice(5) }}</span></div>
+              </div>
+              <div v-else class="dash-empty"><span class="empty-glyph">◇</span>暂无趋势数据</div>
+            </div>
+          </div>
+        </div>
+        <div v-else class="dash-empty">正在加载大盘数据…</div>
+      </template>
+
+      <!-- 风险视角 -->
+      <template v-else-if="activeTab === 'risks'">
+        <div class="risk-toolbar">
+          <div class="risk-summary">
+            <span class="risk-chip high">高危 {{ riskSummary.high }}</span>
+            <span class="risk-chip medium">中危 {{ riskSummary.medium }}</span>
+            <span class="risk-chip low">低危 {{ riskSummary.low }}</span>
+          </div>
+          <select v-model="riskLevelFilter" title="按风险等级筛选">
+            <option value="all">全部等级</option><option value="high">高危</option>
+            <option value="medium">中危</option><option value="low">低危</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>等级</th><th>资产</th><th>风险</th><th>判定依据</th><th>说明与建议</th></tr></thead>
+            <tbody>
+              <tr v-for="(f, i) in filteredRisks" :key="i">
+                <td><span class="risk-badge" :class="f.level">{{ f.level === 'high' ? '高危' : f.level === 'medium' ? '中危' : '低危' }}</span></td>
+                <td class="mono">{{ f.host }}:{{ f.port }}</td>
+                <td>{{ f.title }}</td>
+                <td class="dim">{{ f.evidence }}</td>
+                <td>{{ f.detail }}</td>
+              </tr>
+              <tr v-if="!filteredRisks.length"><td colspan="5" class="empty">暂无风险发现——完成一次探测后即可看到配置风险提示</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+
       <!-- 资产列表 -->
-      <template v-if="activeTab === 'assets'">
+      <template v-else-if="activeTab === 'assets'">
         <div class="filter-bar">
           <input v-model="searchText" class="search" placeholder="搜索主机 / 端口 / 标题 / 指纹 / 任务ID" />
           <select v-model="protocolFilter" title="按协议筛选">
@@ -879,24 +1173,37 @@ function pct(): number {
             <thead>
               <tr>
                 <th>目标</th><th>协议</th><th>状态</th><th>标题</th>
-                <th>服务</th><th>指纹</th><th>最近发现</th>
+                <th>服务</th><th>指纹</th>
+                <th>分组 <InfoTip align="right" text="人工标注，点击单元格编辑；重扫不会覆盖。" /></th>
+                <th>重要度</th><th>责任人</th><th>最近发现</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="a in shownAssets" :key="a.id">
-                <td class="mono">{{ a.host }}:{{ a.port }}</td>
+              <tr v-for="a in shownAssets" :key="a.id" :class="{ 'risk-high': a.riskLevel === 'high' }">
+                <td class="mono">
+                  {{ a.host }}:{{ a.port }}
+                  <span v-if="a.riskLevel" class="risk-dot" :class="a.riskLevel" :title="`风险：${a.riskLevel}`"></span>
+                </td>
                 <td>{{ a.scheme }}</td>
                 <td><span v-if="a.scheme === 'tcp'" class="dim">TCP开放</span><span v-else class="status" :class="a.status < 400 ? 'ok' : 'warn'">{{ a.status }}</span></td>
                 <td class="title-cell">{{ a.title || '—' }}</td>
                 <td>{{ a.server || '—' }}</td>
                 <td>
-                  <span v-for="f in a.fingerprint" :key="f" class="tag">{{ f }}</span>
+                  <span v-for="f in a.fingerprint" :key="f" class="tag" :class="{ 'os-tag': String(f).startsWith('OS:') }">{{ f }}</span>
                   <span v-if="!a.fingerprint?.length" class="dim">—</span>
                 </td>
+                <td><input class="cell-input" v-model="a.group" placeholder="—" @change="saveAssetMeta(a)" @blur="saveAssetMeta(a)" /></td>
+                <td>
+                  <select class="cell-select" v-model="a.importance" @change="saveAssetMeta(a)">
+                    <option value="">—</option><option value="critical">关键</option>
+                    <option value="high">高</option><option value="medium">中</option><option value="low">低</option>
+                  </select>
+                </td>
+                <td><input class="cell-input" v-model="a.owner" placeholder="—" @change="saveAssetMeta(a)" @blur="saveAssetMeta(a)" /></td>
                 <td class="dim">{{ fmtTime(a.lastSeen) }}</td>
               </tr>
               <tr v-if="!shownAssets.length">
-                <td colspan="7" class="empty">
+                <td colspan="10" class="empty">
                   {{ assets.length ? '没有符合当前筛选条件的资产' : '暂无资产：目标在默认端口（80/443/8080 等）上没有响应 HTTP 的服务，或网络不可达' }}
                 </td>
               </tr>
@@ -1043,6 +1350,37 @@ function pct(): number {
           <div class="setting-row">
             <div class="setting-title">开机自动启动</div>
             <input type="checkbox" v-model="draft.autoStart" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">资产变更时通知
+              <InfoTip align="left" text="扫描结束后若发现资产新增/变更/下线，单独发一条系统通知，便于后台巡检时及时感知。" />
+            </div>
+            <input type="checkbox" v-model="draft.notifyOnChanges" />
+          </div>
+
+          <div class="setting-section-title">定时巡检
+            <InfoTip align="left" text="按设定周期用白名单目标自动扫描（无需打开窗口）。修改设置后立即生效，无需重启。首次开启会尽快跑一次。" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">启用定时巡检</div>
+            <input type="checkbox" v-model="draft.scheduleEnabled" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">巡检周期（小时）</div>
+            <input class="num" type="number" min="1" max="720" v-model.number="draft.scheduleIntervalH" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">巡检模式</div>
+            <div class="segmented" role="group" aria-label="定时巡检模式">
+              <button :class="{ active: draft.scheduleMode === 'fast' }" @click="draft.scheduleMode = 'fast'">快速</button>
+              <button :class="{ active: draft.scheduleMode === 'deep' }" @click="draft.scheduleMode = 'deep'">深度</button>
+            </div>
+          </div>
+          <div v-if="scheduleStatus" class="setting-hint dim">
+            {{ scheduleStatus.enabled
+              ? `已启用 · 周期 ${scheduleStatus.intervalH} 小时${scheduleStatus.nextRun ? ' · 下次约 ' + fmtTime(scheduleStatus.nextRun) : ''}`
+              : '未启用' }}
+            <span v-if="scheduleStatus.lastError" class="warn-text"> · {{ scheduleStatus.lastError }}</span>
           </div>
 
           <div class="setting-section-title">数据</div>
@@ -1290,4 +1628,110 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: t
 .status.warn { color: var(--warn); }
 .dim { color: var(--text-dim); font-size: 12px; }
 .empty { text-align: center; color: var(--text-dim); padding: 24px 0; }
+
+/* ---- 概览大盘 ---- */
+.dash { overflow: auto; }
+.stat-cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
+.stat-card { display: flex; align-items: center; gap: 13px; background: var(--card-bg); border: 1px solid var(--border); border-radius: 13px; padding: 15px 17px; position: relative; overflow: hidden; }
+.stat-card::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--sc); }
+.stat-icon { width: 42px; height: 42px; flex: none; border-radius: 11px; display: flex; align-items: center; justify-content: center; color: var(--sc); background: var(--sc-bg); }
+.stat-icon svg { width: 22px; height: 22px; }
+.stat-body { min-width: 0; }
+.stat-num { font-size: 27px; font-weight: 650; line-height: 1.05; letter-spacing: -.5px; }
+.stat-label { font-size: 12px; color: var(--text-dim); margin-top: 3px; }
+.sc-blue { --sc: #3b82f6; --sc-bg: #e8f1fe; }
+.sc-teal { --sc: #0d9488; --sc-bg: #dcf5f1; }
+.sc-purple { --sc: #7c5cd6; --sc-bg: #efeafe; }
+.sc-amber { --sc: #d97706; --sc-bg: #fdf0d9; }
+.sc-slate { --sc: #64748b; --sc-bg: #e9edf2; }
+:global(:root[data-theme='dark']) .sc-blue { --sc-bg: #172e4d; }
+:global(:root[data-theme='dark']) .sc-teal { --sc-bg: #123a35; }
+:global(:root[data-theme='dark']) .sc-purple { --sc-bg: #2c2450; }
+:global(:root[data-theme='dark']) .sc-amber { --sc-bg: #3d2d12; }
+:global(:root[data-theme='dark']) .sc-slate { --sc-bg: #262e38; }
+
+.dash-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.dash-panel { background: var(--card-bg); border: 1px solid var(--border); border-radius: 13px; padding: 15px 17px; min-height: 178px; }
+.dash-panel-title { font-size: 13px; font-weight: 600; margin-bottom: 14px; display: flex; align-items: center; gap: 6px; }
+.title-sub { font-size: 10px; font-weight: 600; letter-spacing: .4px; color: var(--text-dim); background: var(--btn-bg); padding: 2px 7px; border-radius: 5px; }
+.dash-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 110px; color: var(--text-dim); font-size: 12px; }
+.empty-glyph { font-size: 26px; line-height: 1; color: var(--border-strong); }
+
+/* 通用图例元素 */
+.legend-dot { width: 9px; height: 9px; border-radius: 3px; flex: none; }
+.legend-name { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.legend-val { font-weight: 600; font-size: 13px; }
+
+/* 风险仪表盘 */
+.gauge-layout { display: flex; align-items: center; gap: 18px; min-height: 118px; }
+.gauge-box { position: relative; width: 128px; height: 80px; flex: none; }
+.gauge-svg { width: 100%; height: 100%; }
+.gauge-track, .gauge-value { fill: none; stroke-width: 9; stroke-linecap: round; }
+.gauge-track { stroke: var(--track); }
+.gauge-value { transition: stroke-dasharray .6s ease, stroke .4s ease; }
+.gauge-center { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; align-items: center; }
+.gauge-center b { font-size: 30px; font-weight: 700; line-height: 1; letter-spacing: -1px; }
+.gauge-center span { font-size: 11px; color: var(--text-dim); margin-top: 1px; }
+.risk-levels { flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.risk-level-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.risk-level-row .legend-name { width: 30px; flex: none; }
+.rl-track { flex: 1; height: 6px; background: var(--track); border-radius: 5px; overflow: hidden; }
+.rl-fill { height: 100%; border-radius: 5px; opacity: .9; transition: width .5s ease; }
+
+/* 协议柱状图 */
+.col-chart { display: flex; align-items: flex-end; justify-content: space-around; gap: 10px; height: 118px; padding-top: 6px; }
+.col-chart-item { flex: 1; max-width: 56px; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; }
+.col-chart-num { font-size: 12px; font-weight: 600; line-height: 1; }
+.col-chart-bar { width: 100%; max-width: 34px; min-height: 4px; border-radius: 5px 5px 0 0; opacity: .9; transition: height .5s ease; }
+.col-chart-label { font-size: 11px; color: var(--text-dim); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+/* 排名列表 */
+.rank-list { display: flex; flex-direction: column; gap: 10px; }
+.rank-row { display: flex; align-items: center; gap: 9px; font-size: 12px; }
+.rank-no { width: 19px; height: 19px; flex: none; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; background: var(--btn-bg); color: var(--text-dim); }
+.rank-no.rk-1 { background: #fde9c8; color: #b4690e; }
+.rank-no.rk-2 { background: #e7ebf0; color: #5b6775; }
+.rank-no.rk-3 { background: #f6e2d5; color: #a45b2e; }
+:global(:root[data-theme='dark']) .rank-no.rk-1 { background: #40331a; color: #f0b455; }
+:global(:root[data-theme='dark']) .rank-no.rk-2 { background: #2f3742; color: #b6c0cc; }
+:global(:root[data-theme='dark']) .rank-no.rk-3 { background: #402c20; color: #e0a071; }
+.rank-label { width: 92px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-track { flex: 1; height: 8px; background: var(--track); border-radius: 6px; overflow: hidden; }
+.rank-fill { height: 100%; border-radius: 6px; opacity: .85; transition: width .5s ease; }
+.rank-val { width: 22px; text-align: right; font-weight: 600; flex: none; }
+
+/* 折线图 */
+.line-chart { height: 118px; display: flex; flex-direction: column; }
+.line-svg { width: 100%; height: 100px; overflow: visible; }
+.line-grid { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 3; }
+.line-path { fill: none; stroke: #3b82f6; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.line-dot { fill: var(--card-bg); stroke: var(--text-dim); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.line-dot.hot { fill: #3b82f6; stroke: var(--card-bg); stroke-width: 2; }
+.line-axis { display: flex; justify-content: space-between; font-size: 10px; color: var(--text-dim); margin-top: 4px; }
+
+/* ---- 风险视角 ---- */
+.risk-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.risk-summary { display: flex; gap: 8px; }
+.risk-chip { font-size: 12px; padding: 3px 10px; border-radius: 999px; }
+.risk-chip.high { background: var(--danger-bg); color: var(--danger-text); }
+.risk-chip.medium { background: #faeeda; color: #854f0b; }
+.risk-chip.low { background: var(--badge-native-bg); color: var(--badge-native-text); }
+.risk-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; }
+.risk-badge.high { background: var(--danger-bg); color: var(--danger-text); }
+.risk-badge.medium { background: #faeeda; color: #854f0b; }
+.risk-badge.low { background: var(--badge-native-bg); color: var(--badge-native-text); }
+.tab-count.risk { background: var(--danger-bg); color: var(--danger-text); }
+.risk-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 5px; vertical-align: middle; }
+.risk-dot.high { background: #e24b4a; } .risk-dot.medium { background: #d89a2b; } .risk-dot.low { background: #4a9fe0; }
+tr.risk-high { background: var(--danger-bg); }
+.os-tag { background: #e1f5ee; color: #0f6e56; }
+
+/* ---- 资产标注单元格 ---- */
+.cell-input, .cell-select { width: 100%; min-width: 56px; max-width: 110px; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px; padding: 3px 5px; font-size: 12px; }
+.cell-input:hover, .cell-select:hover, .cell-input:focus, .cell-select:focus { border-color: var(--border-strong); outline: none; background: var(--input-bg); }
+.cell-input::placeholder { color: var(--text-dim); }
+
+/* ---- 设置提示 ---- */
+.setting-hint { font-size: 12px; padding: 4px 0 8px; }
+.warn-text { color: var(--warn); }
 </style>

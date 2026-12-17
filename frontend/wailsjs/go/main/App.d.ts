@@ -14,7 +14,15 @@ export function GetBuiltinPorts():Promise<model.BuiltinPorts>;
 
 export function GetChanges(arg1:number):Promise<Array<model.AssetChange>>;
 
+export function GetDashboardStats():Promise<model.DashboardStats>;
+
 export function GetDataInfo():Promise<model.DataInfo>;
+
+export function GetRiskFindings():Promise<Array<model.RiskFinding>>;
+
+export function GetRiskSummary():Promise<model.RiskSummary>;
+
+export function GetScheduleStatus():Promise<model.ScheduleStatus>;
 
 export function GetSettings():Promise<model.Settings>;
 
@@ -31,3 +39,5 @@ export function SetTheme(arg1:string):Promise<void>;
 export function StartScan(arg1:model.ScanRequest):Promise<string>;
 
 export function StopScan():Promise<void>;
+
+export function UpdateAssetMeta(arg1:string,arg2:number,arg3:string,arg4:model.AssetMeta):Promise<void>;

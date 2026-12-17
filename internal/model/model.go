@@ -12,7 +12,9 @@ type ScanRequest struct {
 	FullRange   bool     `json:"fullRange"`   // deep 模式下扫描全部 1-65535 端口
 }
 
-// Asset 单条资产记录
+// Asset 单条资产记录。
+// Group/Owner/Importance/Note 是人工标注字段：由用户在资产表编辑，扫描 upsert 时
+// 不覆盖（见 store.UpsertAssets），保证每次重扫后业务语义不丢。
 type Asset struct {
 	ID          int64     `json:"id"`
 	Host        string    `json:"host"`
@@ -25,6 +27,24 @@ type Asset struct {
 	TaskID      string    `json:"taskId"`
 	FirstSeen   time.Time `json:"firstSeen"`
 	LastSeen    time.Time `json:"lastSeen"`
+
+	// 人工业务标注
+	Group      string `json:"group"`      // 业务分组，如「生产集群」「办公网」
+	Owner      string `json:"owner"`      // 责任人
+	Importance string `json:"importance"` // 重要度：critical / high / medium / low / ""（未标注）
+	Note       string `json:"note"`       // 备注
+
+	// RiskLevel/RiskTags 由风险规则实时计算，不入库（列表/大盘查询时填充）
+	RiskLevel string   `json:"riskLevel,omitempty"` // high / medium / low / ""
+	RiskTags  []string `json:"riskTags,omitempty"`
+}
+
+// AssetMeta 人工标注的可更新字段（与 Asset 的标注子集对应）
+type AssetMeta struct {
+	Group      string `json:"group"`
+	Owner      string `json:"owner"`
+	Importance string `json:"importance"`
+	Note       string `json:"note"`
 }
 
 // AssetChange 资产变更记录：本轮扫描对比上一轮快照产生的 diff。
@@ -89,9 +109,71 @@ type Settings struct {
 	DeepPorts PortSelection `json:"deepPorts"` // 深度模式端口集
 
 	// 系统行为
-	CloseToTray    bool `json:"closeToTray"`    // 关闭窗口时最小化到托盘（false = 直接退出）
-	NotifyOnFinish bool `json:"notifyOnFinish"` // 扫描结束发送系统通知
-	AutoStart      bool `json:"autoStart"`      // 开机自动启动
+	CloseToTray       bool `json:"closeToTray"`       // 关闭窗口时最小化到托盘（false = 直接退出）
+	NotifyOnFinish    bool `json:"notifyOnFinish"`    // 扫描结束发送系统通知
+	AutoStart         bool `json:"autoStart"`         // 开机自动启动
+	NotifyOnChanges   bool `json:"notifyOnChanges"`   // 发现资产变更时单独发送系统通知
+	ScheduleEnabled   bool   `json:"scheduleEnabled"`   // 定时巡检开关
+	ScheduleIntervalH int    `json:"scheduleIntervalH"` // 巡检周期（小时），范围 1-720
+	ScheduleMode      string `json:"scheduleMode"`      // 巡检模式：fast / deep
+}
+
+// DashboardStats 可视化大盘的聚合数据，一次查询返回。
+type DashboardStats struct {
+	TotalAssets   int            `json:"totalAssets"`   // 资产总数
+	TotalHosts    int            `json:"totalHosts"`    // 去重主机数
+	TotalPorts    int            `json:"totalPorts"`    // 去重端口数
+	SchemeDist    []NameCount    `json:"schemeDist"`    // 协议分布
+	TopPorts      []NameCount    `json:"topPorts"`      // 端口 Top N
+	TopServers    []NameCount    `json:"topServers"`    // 服务 Top N
+	TopGroups     []NameCount    `json:"topGroups"`     // 业务分组分布
+	RiskDist      []NameCount    `json:"riskDist"`      // 风险等级分布
+	ImportanceDist []NameCount   `json:"importanceDist"` // 重要度分布
+	ChangeTrend   []DayCount     `json:"changeTrend"`   // 近 N 天变更趋势
+	TaskTrend     []DayCount     `json:"taskTrend"`     // 近 N 天扫描任务趋势
+	RecentChanges int            `json:"recentChanges"` // 近 7 天变更数
+}
+
+// NameCount 名称-计数对，用于各类分布/排行。
+type NameCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// DayCount 日期-计数对，用于趋势图。
+type DayCount struct {
+	Day   string `json:"day"`   // YYYY-MM-DD
+	Count int    `json:"count"`
+}
+
+// RiskFinding 单条风险发现（基于资产规则的高危识别）。
+type RiskFinding struct {
+	ID       int64    `json:"id"`
+	Host     string   `json:"host"`
+	Port     int      `json:"port"`
+	Scheme   string   `json:"scheme"`
+	Level    string   `json:"level"`    // high / medium / low
+	Title    string   `json:"title"`    // 风险标题，如「数据库服务暴露」
+	Detail   string   `json:"detail"`   // 说明与建议
+	Evidence string   `json:"evidence"` // 判定依据（服务/指纹/标题）
+	Tags     []string `json:"tags"`
+}
+
+// RiskSummary 风险概览统计。
+type RiskSummary struct {
+	High   int `json:"high"`
+	Medium int `json:"medium"`
+	Low    int `json:"low"`
+	Total  int `json:"total"`
+}
+
+// ScheduleStatus 定时巡检运行状态。
+type ScheduleStatus struct {
+	Enabled   bool   `json:"enabled"`
+	IntervalH int    `json:"intervalH"` // 当前周期（小时）
+	Mode      string `json:"mode"`      // fast / deep
+	NextRun   string `json:"nextRun"`   // 下一次预计执行时间（RFC3339），空表示未排队
+	LastError string `json:"lastError"` // 最近一次调度错误
 }
 
 // PortSelection 端口集的用户自定义。

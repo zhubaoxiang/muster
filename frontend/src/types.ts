@@ -20,6 +20,21 @@ export interface Asset {
   taskId: string
   firstSeen: string
   lastSeen: string
+  // 人工业务标注
+  group: string
+  owner: string
+  importance: '' | 'critical' | 'high' | 'medium' | 'low'
+  note: string
+  // 风险（实时计算）
+  riskLevel?: '' | 'high' | 'medium' | 'low'
+  riskTags?: string[]
+}
+
+export interface AssetMeta {
+  group: string
+  owner: string
+  importance: '' | 'critical' | 'high' | 'medium' | 'low'
+  note: string
 }
 
 export interface Progress {
@@ -98,6 +113,56 @@ export interface Settings {
   closeToTray: boolean
   notifyOnFinish: boolean
   autoStart: boolean
+  // 定时巡检 + 变更告警
+  notifyOnChanges: boolean
+  scheduleEnabled: boolean
+  scheduleIntervalH: number
+  scheduleMode: 'fast' | 'deep'
+}
+
+export interface NameCount { name: string; count: number }
+export interface DayCount { day: string; count: number }
+
+export interface DashboardStats {
+  totalAssets: number
+  totalHosts: number
+  totalPorts: number
+  schemeDist: NameCount[]
+  topPorts: NameCount[]
+  topServers: NameCount[]
+  topGroups: NameCount[]
+  riskDist: NameCount[]
+  importanceDist: NameCount[]
+  changeTrend: DayCount[]
+  taskTrend: DayCount[]
+  recentChanges: number
+}
+
+export interface RiskFinding {
+  id: number
+  host: string
+  port: number
+  scheme: string
+  level: 'high' | 'medium' | 'low'
+  title: string
+  detail: string
+  evidence: string
+  tags: string[]
+}
+
+export interface RiskSummary {
+  high: number
+  medium: number
+  low: number
+  total: number
+}
+
+export interface ScheduleStatus {
+  enabled: boolean
+  intervalH: number
+  mode: string
+  nextRun: string
+  lastError: string
 }
 
 // 数据库位置与大小（设置页展示）
