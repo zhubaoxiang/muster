@@ -180,6 +180,7 @@ const stageNames: Record<string, string> = {
   'host-discovery': '主机发现',
   'port-scan': '端口扫描',
   'web-probe': 'Web 探测',
+  'banner-grab': '服务识别',
   summary: '汇总',
   'store-error': '入库异常'
 }

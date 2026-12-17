@@ -218,14 +218,28 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 			emit(model.Progress{TaskID: taskID, Stage: "web-probe", Done: done, Total: total, Current: current})
 		})
 		// 阶段 4：未响应 HTTP 的开放端口记为 tcp 资产（SSH/SMB/RDP 等）
+		var tcpOpen []OpenPort
 		for _, op := range open {
-			if httpPorts[op.Host+":"+fmt.Sprint(op.Port)] {
-				continue
+			if !httpPorts[op.Host+":"+fmt.Sprint(op.Port)] {
+				tcpOpen = append(tcpOpen, op)
 			}
+		}
+		// 对 tcp 端口并发抓服务 banner，解析真实服务/版本作为指纹。
+		// 只对开放且非 HTTP 的端口做，数量少、超时短，不会显著拖慢扫描。
+		banners := GrabBanners(ctx, tcpOpen, scanConcurrency(e.maxRate), e.guard,
+			func(done, total int, current string) {
+				emit(model.Progress{TaskID: taskID, Stage: "banner-grab", Done: done, Total: total, Current: current})
+			})
+		emit(model.Progress{TaskID: taskID, Stage: "banner-grab", Current: fmt.Sprintf("服务指纹 %d 个", len(banners))})
+		for _, op := range tcpOpen {
 			name := serviceTitle(op.Port)
 			serverName := serviceNameCN(op.Port) // 回填中文服务名，避免 Server 列空白
 			if custom, ok := customPortNames[op.Port]; ok {
 				serverName = custom // 用户自定义服务名优先
+			}
+			fp := []string{"tcp-open", name} // 抓不到 banner 时用端口名兜底
+			if tags := banners[op.Host+":"+fmt.Sprint(op.Port)]; len(tags) > 0 {
+				fp = tags // 真实服务指纹优先，如 OpenSSH 8.9p1
 			}
 			out <- model.Asset{
 				Host:        op.Host,
@@ -233,7 +247,7 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 				Scheme:      "tcp",
 				Title:       name,
 				Server:      serverName,
-				Fingerprint: []string{"tcp-open", name},
+				Fingerprint: fp,
 			}
 		}
 		return nil
