@@ -18,9 +18,13 @@ type OpenPort struct {
 	Port int
 }
 
-// DiscoveryPorts 主机发现探活端口：内网机器高概率开放的少数端口，
-// 任一连通即判定存活（ICMP 在 Windows 需要原始套接字权限，故用 TCP 探活）
-var DiscoveryPorts = []int{22, 80, 135, 443, 445, 3389}
+// DiscoveryPorts 主机发现探活端口：内网机器高概率开放的端口，
+// 任一连通即判定存活。扩大覆盖，避免只开 8080/3306 等端口的主机被漏判为下线。
+// Windows ICMP 需原始套接字权限，故仍以 TCP 探活为主，ICMP 作为无端口命中时的兜底（见 hostAlive）。
+var DiscoveryPorts = []int{
+	21, 22, 23, 25, 53, 80, 81, 110, 135, 139, 143, 443, 445,
+	1433, 1521, 3306, 3389, 5432, 5900, 6379, 8080, 8443, 9200, 27017,
+}
 
 // TopPorts 深度模式默认端口集（内网常见服务，按命中率排序）
 var TopPorts = []int{
@@ -96,7 +100,8 @@ func hostAlive(ctx context.Context, host string) bool {
 		default:
 		}
 	}
-	return false
+	// TCP 探活端口全不开放时，用 ICMP ping 兜底，捕获只响应 ICMP 的主机
+	return icmpAlive(ctx, host)
 }
 
 // ScanPorts TCP Connect 端口扫描：纯 Go 实现，零依赖（Windows 无需 Npcap）。

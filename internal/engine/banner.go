@@ -127,14 +127,19 @@ func grabOne(ctx context.Context, host string, port int) string {
 // ---- banner 解析：从首包提取真实服务与版本 ----
 
 var (
-	reSSHVer    = regexp.MustCompile(`(?i)SSH-(\d+\.\d+)-([^\s\r\n]+)`)
-	reOpenSSH   = regexp.MustCompile(`(?i)OpenSSH[_-]?([\d.]+[a-z]?\d*)`)
-	reMySQLVer  = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
-	reRedisVer  = regexp.MustCompile(`(?i)redis_version:([\d.]+)`)
-	reSMTPSrv   = regexp.MustCompile(`(?i)\b(Postfix|Sendmail|Exim|Exchange|MailEnable)\b`)
-	reFTPSrv    = regexp.MustCompile(`(?i)\b(vsftpd|proftpd|pure-ftpd|FileZilla|Microsoft FTP)\b`)
-	reNginxVer  = regexp.MustCompile(`(?i)nginx/([\d.]+)`)
-	reApacheVer = regexp.MustCompile(`(?i)Apache/([\d.]+)`)
+	reSSHVer      = regexp.MustCompile(`(?i)SSH-(\d+\.\d+)-([^\s\r\n]+)`)
+	reOpenSSH     = regexp.MustCompile(`(?i)OpenSSH[_-]?([\d.]+[a-z]?\d*)`)
+	reMySQLVer    = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
+	reRedisVer    = regexp.MustCompile(`(?i)redis_version:([\d.]+)`)
+	reSMTPSrv     = regexp.MustCompile(`(?i)\b(Postfix|Sendmail|Exim|Exchange|MailEnable)\b`)
+	reFTPSrv      = regexp.MustCompile(`(?i)\b(vsftpd|proftpd|pure-ftpd|FileZilla|Microsoft FTP)\b`)
+	reNginxVer    = regexp.MustCompile(`(?i)nginx/([\d.]+)`)
+	reApacheVer   = regexp.MustCompile(`(?i)Apache/([\d.]+)`)
+	reMemcachedVer = regexp.MustCompile(`(?i)version\s+([\d.]+)`)
+	rePostgresVer = regexp.MustCompile(`(?i)PostgreSQL\s+([\d.]+)`)
+	reTomcatVer   = regexp.MustCompile(`(?i)Tomcat/([\d.]+)`)
+	reJettyVer    = regexp.MustCompile(`(?i)Jetty\(([\d.]+)`)
+	reOpenSSLVer  = regexp.MustCompile(`(?i)OpenSSL/([\d.]+[a-z]?)`)
 )
 
 // parseBanner 把原始 banner 解析成可读的真实指纹标签（如 "OpenSSH 8.9p1"）。
@@ -156,6 +161,11 @@ func parseBanner(port int, raw string) []string {
 		if s != "" && s != "unknown" && s != "Unknown" {
 			tags = append(tags, s)
 		}
+	}
+
+	// OS 线索先加入（SSH banner 等会泄露系统信息），后续各分支提前 return 时也带上
+	if os := detectOS(raw); os != "" {
+		add("OS:" + os)
 	}
 
 	switch port {
@@ -191,15 +201,37 @@ func parseBanner(port int, raw string) []string {
 			add(m[1])
 			return tags
 		}
+	case 11211, 11212:
+		if m := reMemcachedVer.FindStringSubmatch(raw); len(m) > 1 {
+			add("Memcached " + m[1])
+			return tags
+		}
+	case 5432:
+		if m := rePostgresVer.FindStringSubmatch(raw); len(m) > 1 {
+			add("PostgreSQL " + m[1])
+			return tags
+		}
 	}
 
-	// 通用：banner 里若含常见 Web 服务器版本也提取
+	// 通用：banner 里若含常见服务/服务器版本也提取
 	if m := reNginxVer.FindStringSubmatch(raw); len(m) > 1 {
 		add("nginx " + m[1])
 		return tags
 	}
 	if m := reApacheVer.FindStringSubmatch(raw); len(m) > 1 {
 		add("Apache " + m[1])
+		return tags
+	}
+	if m := reTomcatVer.FindStringSubmatch(raw); len(m) > 1 {
+		add("Tomcat " + m[1])
+		return tags
+	}
+	if m := reJettyVer.FindStringSubmatch(raw); len(m) > 1 {
+		add("Jetty " + m[1])
+		return tags
+	}
+	if m := reOpenSSLVer.FindStringSubmatch(raw); len(m) > 1 {
+		add("OpenSSL " + m[1])
 		return tags
 	}
 

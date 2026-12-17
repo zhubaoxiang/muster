@@ -15,9 +15,9 @@ func TestParseBanner(t *testing.T) {
 		raw  string
 		want []string
 	}{
-		{"OpenSSH 版本", 22, "SSH-2.0-OpenSSH_8.9p1 Ubuntu-4ubuntu0.5", []string{"OpenSSH 8.9p1"}},
+		{"OpenSSH 版本", 22, "SSH-2.0-OpenSSH_8.9p1 Ubuntu-4ubuntu0.5", []string{"OS:Ubuntu", "OpenSSH 8.9p1"}},
 		{"SSH 通用实现", 22, "SSH-2.0-Dropbear_SVN1588", []string{"Dropbear_SVN1588 2.0"}},
-		{"MySQL 握手", 3306, "8.0.32-0ubuntu0.22.04.1", []string{"MySQL 8.0.32"}},
+		{"MySQL 握手", 3306, "8.0.32-0ubuntu0.22.04.1", []string{"OS:Ubuntu", "MySQL 8.0.32"}},
 		{"MariaDB 握手", 3306, "10.11.2-MariaDB-1:10.11.2", []string{"MySQL 10.11.2"}},
 		{"Redis INFO", 6379, "# Server\r\nredis_version:6.2.6\r\n", []string{"Redis 6.2.6"}},
 		{"SMTP Postfix", 25, "220 mail.example.com ESMTP Postfix", []string{"Postfix"}},
@@ -31,6 +31,47 @@ func TestParseBanner(t *testing.T) {
 		got := parseBanner(c.port, c.raw)
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: parseBanner(%d, %q) = %v, want %v", c.name, c.port, c.raw, got, c.want)
+		}
+	}
+}
+
+func TestDetectOS(t *testing.T) {
+	cases := []struct{ banner, want string }{
+		{"SSH-2.0-OpenSSH_8.9p1 Ubuntu-4ubuntu0.5", "Ubuntu"},
+		{"220 mail ESMTP Postfix (Debian/GNU)", "Debian"},
+		{"Microsoft FTP Service", "Windows"},
+		{"SSH-2.0-OpenSSH_7.4 CentOS-7", "CentOS"},
+		{"some unknown banner", ""},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := detectOS(c.banner); got != c.want {
+			t.Errorf("detectOS(%q) = %q, want %q", c.banner, got, c.want)
+		}
+	}
+}
+
+func TestParseBannerMoreVersions(t *testing.T) {
+	cases := []struct {
+		name string
+		port int
+		raw  string
+		want string
+	}{
+		{"Memcached", 11211, "VERSION 1.6.9", "Memcached 1.6.9"},
+		{"PostgreSQL", 5432, "PostgreSQL 14.2 on x86_64", "PostgreSQL 14.2"},
+		{"Tomcat", 8080, "Apache Tomcat/9.0.65", "Tomcat 9.0.65"},
+	}
+	for _, c := range cases {
+		got := parseBanner(c.port, c.raw)
+		found := false
+		for _, tag := range got {
+			if tag == c.want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: parseBanner(%d, %q) = %v, want contain %q", c.name, c.port, c.raw, got, c.want)
 		}
 	}
 }
@@ -64,8 +105,14 @@ func TestGrabOne_RealSocket(t *testing.T) {
 
 	raw := grabOne(context.Background(), "127.0.0.1", port)
 	tags := parseBanner(22, raw)
-	if len(tags) == 0 || tags[0] != "OpenSSH 9.2p1" {
-		t.Errorf("grabOne+parseBanner = %v, want [OpenSSH 9.2p1]", tags)
+	found := false
+	for _, tag := range tags {
+		if tag == "OpenSSH 9.2p1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("grabOne+parseBanner = %v, want contain [OpenSSH 9.2p1]", tags)
 	}
 }
 
