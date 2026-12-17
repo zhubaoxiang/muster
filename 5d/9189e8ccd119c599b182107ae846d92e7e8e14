@@ -1,0 +1,14 @@
+README.md
+  h_42200a7b44d727 1,3,5,7,9-14,16-18,20,22,24,26-29,31,33-34,36,38-68,70,72,74-81,84,90-97,99-105,109-138,153-157
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5d9189e8ccd119c599b182107ae846d92e7e8e14",
+  "prompts": {},
+  "humans": {
+    "h_42200a7b44d727": {
+      "author": "zhubaoxiang <31495734+zhubaoxiang@users.noreply.github.com>"
+    }
+  }
+}
