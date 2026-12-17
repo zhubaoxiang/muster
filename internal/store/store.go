@@ -46,11 +46,11 @@ func Open(path string) (*Store, error) {
 
 // backfillTCPServer 给 tcp 资产补上中文服务名，assets 与快照表一起回填，
 // 避免下次变更监控把「空→中文」误报成服务变更。幂等，可安全重复执行。
-// 处理两类记录：server 为空的（老版本未回填），以及旧版回退文案「端口 N」的
-// （映射表扩容后需纠正为真实服务名；仍无法识别的清空，交前端显示「—」）。
+// 处理三类记录：server 为空的（老版本未回填）、旧回退文案「端口 N」的、
+// 以及旧占位标签「应用服务」的——重算后若仍无真实服务名则清空，交前端显示「—」。
 func (s *Store) backfillTCPServer() error {
 	rows, err := s.db.Query(`SELECT id, port FROM assets WHERE scheme='tcp'
-		AND (server='' OR server IS NULL OR server LIKE '端口 %')`)
+		AND (server='' OR server IS NULL OR server LIKE '端口 %' OR server='应用服务')`)
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ func (s *Store) backfillTCPServer() error {
 
 	// 快照表按 (host,port,scheme) 定位，单独查一批
 	snapRows, err := s.db.Query(`SELECT host, port FROM asset_snapshot WHERE scheme='tcp'
-		AND (server='' OR server IS NULL OR server LIKE '端口 %')`)
+		AND (server='' OR server IS NULL OR server LIKE '端口 %' OR server='应用服务')`)
 	if err != nil {
 		return err
 	}

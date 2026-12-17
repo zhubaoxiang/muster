@@ -48,3 +48,17 @@ func TestResolvePortsReturnsNonNil(t *testing.T) {
 		t.Error("ResolvePorts 应返回非 nil 切片")
 	}
 }
+
+// TestGenericPortsShowEmpty 通用/多用途端口不应被硬套「应用服务」标签，
+// 探不出具体服务就返回空串，交前端显示「—」。
+func TestGenericPortsShowEmpty(t *testing.T) {
+	for _, p := range []int{5000, 6666, 9000, 9001, 9002, 9090, 9595, 9999, 10000} {
+		if got := ServiceNameCN(p); got != "" {
+			t.Errorf("ServiceNameCN(%d) = %q, want 空串（通用端口不应冒充服务名）", p, got)
+		}
+	}
+	// 已知真实服务仍要能识别，避免误删映射
+	if got := ServiceNameCN(7001); got != "WebLogic 应用服务" {
+		t.Errorf("ServiceNameCN(7001) = %q, want WebLogic 应用服务", got)
+	}
+}
