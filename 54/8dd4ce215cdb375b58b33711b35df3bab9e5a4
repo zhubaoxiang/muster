@@ -1,0 +1,40 @@
+app.go
+  h_42200a7b44d727 31-36,79-80,101,201,209-210,228-231
+features.go
+  h_42200a7b44d727 1-84
+frontend/src/App.vue
+  h_42200a7b44d727 4,12-13,97-98,107,197-202,428-433,464-466,487,491-492,498-500,629-643,667-695,709,711-712,717,722-778,947-949,953-955,966-1128,1130,1176-1178,1182-1186,1192,1195-1202,1206,1354-1384,1631-1736
+frontend/src/services/api.ts
+  h_42200a7b44d727 1,20-24,127-128,182-183,212-249,268-289,366-385
+frontend/src/types.ts
+  h_42200a7b44d727 23-37,116-165
+frontend/wailsjs/go/main/App.d.ts
+  h_42200a7b44d727 17-18,21-26,42-43
+frontend/wailsjs/go/main/App.js
+  h_42200a7b44d727 29-32,37-48,80-83
+frontend/wailsjs/go/models.ts
+  h_42200a7b44d727 17-22,41-46,112-129,206-285,300,320,353-398,421-440,454-457,477-480
+internal/ai/risk.go
+  h_42200a7b44d727 1-182
+internal/model/model.go
+  h_42200a7b44d727 15-17,30-47,112-176
+internal/store/features_test.go
+  h_42200a7b44d727 1-111
+internal/store/stats.go
+  h_42200a7b44d727 1-136
+internal/store/store.go
+  h_42200a7b44d727 147-150,153-157,201-207,225-226,258,273,287-294,570-581,592-593,616-621
+schedule.go
+  h_42200a7b44d727 1-170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "548dd4ce215cdb375b58b33711b35df3bab9e5a4",
+  "prompts": {},
+  "humans": {
+    "h_42200a7b44d727": {
+      "author": "zhubaoxiang <31495734+zhubaoxiang@users.noreply.github.com>"
+    }
+  }
+}
