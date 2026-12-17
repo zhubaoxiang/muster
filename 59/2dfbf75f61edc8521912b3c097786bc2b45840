@@ -1,0 +1,22 @@
+internal/engine/banner.go
+  h_42200a7b44d727 130-142,166-170,204-213,216,225-236
+internal/engine/banner_test.go
+  h_42200a7b44d727 18,20,38-78,108-115
+internal/engine/icmp.go
+  h_42200a7b44d727 1-41
+internal/engine/osdetect.go
+  h_42200a7b44d727 1-42
+internal/engine/portscan.go
+  h_42200a7b44d727 21-27,103-104
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "592dfbf75f61edc8521912b3c097786bc2b45840",
+  "prompts": {},
+  "humans": {
+    "h_42200a7b44d727": {
+      "author": "zhubaoxiang <31495734+zhubaoxiang@users.noreply.github.com>"
+    }
+  }
+}
