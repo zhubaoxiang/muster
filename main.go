@@ -26,6 +26,12 @@ func main() {
 		// 是隐藏到托盘还是直接退出；真正退出也可走托盘菜单的「退出」。
 		HideWindowOnClose: false,
 		OnBeforeClose:     app.onBeforeClose,
+		// 单实例：重复启动时第二个进程把参数发给已运行的实例后自动退出，
+		// 并由 onSecondInstanceLaunch 把已有窗口显示、还原、聚焦到前台。
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId:               "muster-asset-mapping",
+			OnSecondInstanceLaunch: app.onSecondInstanceLaunch,
+		},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},

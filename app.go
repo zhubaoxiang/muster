@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"muster/internal/engine"
@@ -95,6 +96,19 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.store != nil {
 		_ = a.store.Close()
 	}
+}
+
+// onSecondInstanceLaunch 在用户重复启动程序时由已运行的第一个实例触发。
+// 第二个进程此时已把启动参数发过来并自行退出，这里把已有窗口从托盘/最小化
+// 状态恢复到前台，让用户感觉只是把程序唤回，而不是"什么都没发生"。
+// 该回调运行在独立 goroutine，需兼容 startup 尚未设置 ctx 的极早时刻。
+func (a *App) onSecondInstanceLaunch(secondInstanceData options.SecondInstanceData) {
+	ctx := a.ctx
+	if ctx == nil {
+		return
+	}
+	runtime.WindowUnminimise(ctx) // 若最小化到任务栏则还原
+	runtime.WindowShow(ctx)       // 若隐藏到托盘则重新显示并置前
 }
 
 func dbFile() string {
