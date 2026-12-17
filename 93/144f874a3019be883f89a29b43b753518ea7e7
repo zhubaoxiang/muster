@@ -1,0 +1,20 @@
+internal/model/servicename.go
+  h_42200a7b44d727 22,25,34-36,38-39
+internal/model/servicename_test.go
+  h_42200a7b44d727 51-64
+internal/store/store.go
+  h_42200a7b44d727 49-50,53,77
+internal/store/store_backfill_test.go
+  h_42200a7b44d727 30-31,68-69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "93144f874a3019be883f89a29b43b753518ea7e7",
+  "prompts": {},
+  "humans": {
+    "h_42200a7b44d727": {
+      "author": "zhubaoxiang <31495734+zhubaoxiang@users.noreply.github.com>"
+    }
+  }
+}
