@@ -1,0 +1,16 @@
+app.go
+  h_42200a7b44d727 12,101-113
+main.go
+  h_42200a7b44d727 29-34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "62185d59462088e2b08a61d8ce0b3c051378ce30",
+  "prompts": {},
+  "humans": {
+    "h_42200a7b44d727": {
+      "author": "zhubaoxiang <31495734+zhubaoxiang@users.noreply.github.com>"
+    }
+  }
+}
