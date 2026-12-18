@@ -1,0 +1,34 @@
+app.go
+  h_42200a7b44d727 306-316
+features.go
+  h_42200a7b44d727 30-41
+frontend/src/App.vue
+  h_42200a7b44d727 4,220-241,246-271,643,647-655,797,799,803-804,1163-1164,1178,1192,1215,1217,1223-1244,1646-1655
+frontend/src/services/api.ts
+  h_42200a7b44d727 1,8,11,152-167,174-175,286-303,355-364,373,375
+frontend/src/types.ts
+  h_42200a7b44d727 40-58
+frontend/wailsjs/go/main/App.d.ts
+  h_42200a7b44d727 9,35-36
+frontend/wailsjs/go/main/App.js
+  h_42200a7b44d727 13-14,65-68
+frontend/wailsjs/go/models.ts
+  h_42200a7b44d727 130-189
+internal/model/model.go
+  h_42200a7b44d727 50-69
+internal/store/assetquery.go
+  h_42200a7b44d727 1-142
+internal/store/assetquery_test.go
+  h_42200a7b44d727 1-158
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "80fa5cd83c513a85ec89e6e72afc37625114ec1d",
+  "prompts": {},
+  "humans": {
+    "h_42200a7b44d727": {
+      "author": "zhubaoxiang <31495734+zhubaoxiang@users.noreply.github.com>"
+    }
+  }
+}
