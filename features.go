@@ -27,6 +27,18 @@ func (a *App) UpdateAssetMeta(host string, port int, scheme string, meta model.A
 	return st.UpdateAssetMeta(host, port, scheme, meta)
 }
 
+// ---- 资产列表服务端分页 ----
+
+// QueryAssets 资产列表服务端分页查询：筛选、排序、分页均由数据库完成，
+// 只返回当前页数据（含总条数），避免资产量大时一次性返回全表。
+func (a *App) QueryAssets(q model.AssetQuery) (model.AssetPage, error) {
+	st, err := a.readyStore()
+	if err != nil {
+		return model.AssetPage{}, err
+	}
+	return st.QueryAssets(q)
+}
+
 // ---- 可视化大盘（P0-2）----
 
 // GetDashboardStats 返回大盘聚合数据。

@@ -6,7 +6,7 @@ export function BackupDatabase():Promise<string>;
 
 export function CleanupData(arg1:model.CleanupOptions):Promise<model.CleanupResult>;
 
-export function ExportAssets(arg1:string,arg2:Array<model.Asset>):Promise<string>;
+export function ExportAssetsByQuery(arg1:string,arg2:model.AssetQuery):Promise<string>;
 
 export function GetAssets(arg1:number):Promise<Array<model.Asset>>;
 
@@ -31,6 +31,8 @@ export function GetTasks():Promise<Array<model.TaskMeta>>;
 export function ImportTargets():Promise<model.ImportResult>;
 
 export function OpenDataDir():Promise<void>;
+
+export function QueryAssets(arg1:model.AssetQuery):Promise<model.AssetPage>;
 
 export function SaveSettings(arg1:model.Settings):Promise<void>;
 

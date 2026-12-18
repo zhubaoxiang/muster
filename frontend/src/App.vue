@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, isNativeNow, onProgress } from './services/api'
-import type { Asset, AssetChange, AssetMeta, BuiltinPorts, DashboardStats, PortInfo, PortSelection, Progress, RiskFinding, RiskSummary, ScheduleStatus, Settings, TaskMeta, Theme } from './types'
+import type { Asset, AssetChange, AssetMeta, AssetQuery, BuiltinPorts, DashboardStats, PortInfo, PortSelection, Progress, RiskFinding, RiskSummary, ScheduleStatus, Settings, TaskMeta, Theme } from './types'
 import InfoTip from './components/InfoTip.vue'
 import logoLight from './assets/logo.png'
 
@@ -217,38 +217,56 @@ const importNote = ref('')
 const importSkipped = ref<string[]>([])
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
-// 资产筛选：任务 → 关键词 → 协议/状态 → 排序。导出也用这个结果。
-const shownAssets = computed(() => {
-  let list = assets.value
-  if (selectedTaskId.value) {
-    list = list.filter(a => a.taskId === selectedTaskId.value)
-  }
-  const kw = searchText.value.trim().toLowerCase()
-  if (kw) {
-    // 字段可能为 null（历史数据 / 异常接口），统一过一遍 String 再匹配，避免 .toLowerCase 抛错白屏
-    list = list.filter(a => {
-      const hay = [a.host, a.port, a.scheme, a.title, a.server, a.taskId, ...(a.fingerprint || [])]
-        .map(v => String(v ?? '').toLowerCase())
-      return hay.some(v => v.includes(kw))
-    })
-  }
-  if (protocolFilter.value !== 'all') {
-    list = list.filter(a => a.scheme === protocolFilter.value)
-  }
-  if (statusFilter.value !== 'all') {
-    list = list.filter(a => statusFilter.value === 'ok'
-      ? a.scheme === 'tcp' || a.status < 400
-      : a.scheme !== 'tcp' && a.status >= 400)
-  }
-  const out = [...list]
-  if (sortBy.value === 'host') {
-    out.sort((a, b) => a.host.localeCompare(b.host, undefined, { numeric: true }) || a.port - b.port)
-  } else if (sortBy.value === 'port') {
-    out.sort((a, b) => a.port - b.port || a.host.localeCompare(b.host))
-  } else {
-    out.sort((a, b) => (b.lastSeen || '').localeCompare(a.lastSeen || ''))
+// 资产列表：筛选/排序/分页全部下推数据库（api.QueryAssets → store.QueryAssets），
+// 前端只持有当前页数据；资产量大时不会全量传输/渲染。
+const assetTotal = ref(0) // 符合当前筛选条件的总条数
+const assetPage = ref(1)
+const assetPageSize = ref(50)
+const assetTotalPages = computed(() => Math.max(1, Math.ceil(assetTotal.value / assetPageSize.value)))
+const assetPageStart = computed(() => assetTotal.value === 0 ? 0 : (assetPage.value - 1) * assetPageSize.value + 1)
+const assetPageEnd = computed(() => Math.min(assetPage.value * assetPageSize.value, assetTotal.value))
+// 页码按钮：超过 7 页时只显示首尾 + 当前页附近，中间用省略号
+const assetPageItems = computed<(number | string)[]>(() => {
+  const total = assetTotalPages.value
+  const cur = assetPage.value
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1)
+  const nums = [...new Set([1, cur - 1, cur, cur + 1, total])]
+    .filter(n => n >= 1 && n <= total)
+    .sort((a, b) => a - b)
+  const out: (number | string)[] = []
+  let prev = 0
+  for (const n of nums) {
+    if (prev && n - prev > 1) out.push('…')
+    out.push(n)
+    prev = n
   }
   return out
+})
+
+// 把当前筛选/排序/分页状态组装成后端查询参数（列表与导出共用同一套条件）
+function assetQuery(): AssetQuery {
+  return {
+    keyword: searchText.value.trim(),
+    taskId: selectedTaskId.value,
+    protocol: protocolFilter.value,
+    status: statusFilter.value,
+    sort: sortBy.value,
+    page: assetPage.value,
+    pageSize: assetPageSize.value
+  }
+}
+
+// 筛选条件变化：回到第 1 页并重新查询
+watch([searchText, protocolFilter, statusFilter, sortBy, selectedTaskId], () => {
+  if (assetPage.value !== 1) assetPage.value = 1 // 由后面的 page watch 触发加载
+  else refreshAssets()
+})
+// 页码变化（页码按钮 / 越界回退）重新查询
+watch(assetPage, () => { refreshAssets() })
+// 每页条数变化：回到第 1 页（若已在第 1 页则直接重查）
+watch(assetPageSize, () => {
+  if (assetPage.value !== 1) assetPage.value = 1
+  else refreshAssets()
 })
 
 // 单行内按逗号 / 分号 / 空白切分为多个目标（也兼容把 CSV 内容直接粘进输入框）
@@ -622,27 +640,19 @@ async function stopScan() {
   }
 }
 
+// 按当前筛选条件拉取当前页资产（服务端分页；风险等级已由后端随当前页返回）
 async function refreshAssets() {
   refreshing.value = true
   try {
-    const list = await api.GetAssets(500)
-    // 风险等级由规则实时计算：真机 GetAssets 不含 riskLevel，这里用风险列表按 host:port 回填高亮
-    try {
-      const risks = await api.GetRiskFindings()
-      const riskByKey = new Map<string, string>()
-      for (const f of risks) {
-        const key = `${f.host}:${f.port}`
-        const rank: Record<string, number> = { high: 3, medium: 2, low: 1 }
-        if (!riskByKey.has(key) || rank[f.level] > rank[riskByKey.get(key) || 0]) {
-          riskByKey.set(key, f.level)
-        }
-      }
-      for (const a of list) {
-        a.riskLevel = (riskByKey.get(`${a.host}:${a.port}`) || '') as Asset['riskLevel']
-      }
-    } catch (e) { /* 风险回填失败不影响资产展示 */ }
-    assets.value = list
-    refreshNote.value = `已加载 ${list.length} 条（${new Date().toLocaleTimeString()}）`
+    const res = await api.QueryAssets(assetQuery())
+    assets.value = res.items
+    assetTotal.value = res.total
+    if (res.page > assetTotalPages.value) {
+      // 数据收缩导致当前页越界：回退到最后一页（由 assetPage watch 触发重新加载）
+      assetPage.value = assetTotalPages.value
+      return
+    }
+    refreshNote.value = `已加载 ${res.total} 条（${new Date().toLocaleTimeString()}）`
     errorMsg.value = ''
   } catch (e: any) {
     refreshNote.value = ''
@@ -784,14 +794,14 @@ function duration(t: TaskMeta): string {
   return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m${sec % 60}s`
 }
 
-// 导出当前筛选后的资产；真机弹原生保存框，mock 走浏览器下载
+// 按当前筛选条件导出全部匹配资产（服务端查询、不受分页限制）；真机弹原生保存框，mock 走浏览器下载
 async function exportAssets(format: 'html' | 'csv') {
-  if (!shownAssets.value.length) return
+  if (!assetTotal.value) return
   exporting.value = format
   exportNote.value = ''
   try {
-    const saved = await api.ExportAssets(format, shownAssets.value)
-    exportNote.value = saved ? `已导出 ${shownAssets.value.length} 条：${saved}` : ''
+    const saved = await api.ExportAssetsByQuery(format, assetQuery())
+    exportNote.value = saved ? `已导出 ${assetTotal.value} 条：${saved}` : ''
   } catch (e: any) {
     errorMsg.value = `导出失败: ${e?.message ?? e}`
   } finally {
@@ -1150,8 +1160,8 @@ function pct(): number {
           </select>
           <button class="btn ghost btn-sm" @click="resetFilters">重置</button>
           <div ref="exportWrap" class="export-wrap">
-            <button class="btn ghost btn-sm" :title="`导出当前筛选的 ${shownAssets.length} 条资产`"
-              :disabled="!shownAssets.length || !!exporting" @click="exportMenuOpen = !exportMenuOpen">
+            <button class="btn ghost btn-sm" :title="`导出当前筛选的 ${assetTotal} 条资产`"
+              :disabled="!assetTotal || !!exporting" @click="exportMenuOpen = !exportMenuOpen">
               {{ exporting ? '导出中…' : '导出' }} <span class="caret">▾</span>
             </button>
             <div v-if="exportMenuOpen" class="export-menu">
@@ -1165,7 +1175,7 @@ function pct(): number {
           </div>
         </div>
         <div class="table-summary">
-          显示 {{ shownAssets.length }} / 共 {{ assets.length }} 条
+          显示 {{ assetPageStart }}–{{ assetPageEnd }} / 共 {{ assetTotal }} 条
           <span v-if="exportNote" class="dim">· {{ exportNote }}</span>
         </div>
         <div class="table-wrap">
@@ -1179,7 +1189,7 @@ function pct(): number {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="a in shownAssets" :key="a.id" :class="{ 'risk-high': a.riskLevel === 'high' }">
+              <tr v-for="a in assets" :key="a.id" :class="{ 'risk-high': a.riskLevel === 'high' }">
                 <td class="mono">
                   {{ a.host }}:{{ a.port }}
                   <span v-if="a.riskLevel" class="risk-dot" :class="a.riskLevel" :title="`风险：${a.riskLevel}`"></span>
@@ -1202,13 +1212,35 @@ function pct(): number {
                 <td><input class="cell-input" v-model="a.owner" placeholder="—" @change="saveAssetMeta(a)" @blur="saveAssetMeta(a)" /></td>
                 <td class="dim">{{ fmtTime(a.lastSeen) }}</td>
               </tr>
-              <tr v-if="!shownAssets.length">
+              <tr v-if="!assets.length">
                 <td colspan="10" class="empty">
-                  {{ assets.length ? '没有符合当前筛选条件的资产' : '暂无资产：目标在默认端口（80/443/8080 等）上没有响应 HTTP 的服务，或网络不可达' }}
+                  {{ assetTotal ? '没有符合当前筛选条件的资产' : '暂无资产：目标在默认端口（80/443/8080 等）上没有响应 HTTP 的服务，或网络不可达' }}
                 </td>
               </tr>
             </tbody>
           </table>
+        </div>
+        <div v-if="assetTotal" class="pager">
+          <span class="pager-info">第 {{ assetPage }} / {{ assetTotalPages }} 页</span>
+          <div class="pager-btns">
+            <button class="pager-btn" :disabled="assetPage <= 1" title="首页" @click="assetPage = 1">«</button>
+            <button class="pager-btn" :disabled="assetPage <= 1" title="上一页" @click="assetPage--">‹</button>
+            <template v-for="(it, idx) in assetPageItems" :key="idx">
+              <span v-if="typeof it === 'string'" class="pager-ellipsis">{{ it }}</span>
+              <button v-else class="pager-btn" :class="{ active: it === assetPage }" @click="assetPage = Number(it)">{{ it }}</button>
+            </template>
+            <button class="pager-btn" :disabled="assetPage >= assetTotalPages" title="下一页" @click="assetPage++">›</button>
+            <button class="pager-btn" :disabled="assetPage >= assetTotalPages" title="末页" @click="assetPage = assetTotalPages">»</button>
+          </div>
+          <label class="pager-size">每页
+            <select v-model.number="assetPageSize">
+              <option :value="20">20</option>
+              <option :value="50">50</option>
+              <option :value="100">100</option>
+              <option :value="200">200</option>
+            </select>
+            条
+          </label>
         </div>
       </template>
 
@@ -1611,6 +1643,16 @@ input.num { width: 80px; flex: none; }
 .filter-bar .search { flex: 1; min-width: 180px; }
 .filter-bar select { font-size: 12px; padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); color: var(--text); }
 .table-summary { font-size: 12px; color: var(--text-dim); margin-bottom: 6px; }
+.pager { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px; font-size: 12px; color: var(--text-dim); }
+.pager-info { white-space: nowrap; }
+.pager-btns { display: flex; align-items: center; gap: 4px; }
+.pager-btn { min-width: 28px; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font-size: 12px; cursor: pointer; line-height: 1; }
+.pager-btn:hover:not(:disabled) { border-color: var(--brand); color: var(--brand); }
+.pager-btn.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+.pager-btn:disabled { opacity: .4; cursor: not-allowed; }
+.pager-ellipsis { padding: 0 2px; color: var(--text-dim); }
+.pager-size { display: flex; align-items: center; gap: 5px; margin-left: auto; white-space: nowrap; }
+.pager-size select { height: 28px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font-size: 12px; }
 .change-badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; }
 .change-badge.added { background: var(--badge-native-bg); color: var(--badge-native-text); }
 .change-badge.changed { background: var(--badge-mock-bg); color: var(--badge-mock-text); }

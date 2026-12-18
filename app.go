@@ -303,10 +303,17 @@ func (a *App) GetTasks() ([]model.TaskMeta, error) {
 	return st.ListTasks(100)
 }
 
-// ExportAssets 把资产导出为 csv / html 文件，弹出原生保存对话框让用户选路径。
-// assets 由前端传入（当前展示的资产，含「只看本次任务」筛选）。返回实际保存路径；
-// 用户取消对话框时返回空路径且无错误。
-func (a *App) ExportAssets(format string, assets []model.Asset) (string, error) {
+// ExportAssetsByQuery 按当前筛选条件导出全部匹配资产（服务端查询、不受分页影响），
+// 弹出原生保存对话框让用户选路径。返回实际保存路径；用户取消对话框时返回空路径且无错误。
+func (a *App) ExportAssetsByQuery(format string, q model.AssetQuery) (string, error) {
+	st, err := a.readyStore()
+	if err != nil {
+		return "", err
+	}
+	assets, err := st.ListAssetsByQuery(q)
+	if err != nil {
+		return "", fmt.Errorf("查询资产失败: %w", err)
+	}
 	var data []byte
 	var ext, displayName, pattern string
 	switch strings.ToLower(strings.TrimSpace(format)) {

@@ -37,6 +37,25 @@ export interface AssetMeta {
   note: string
 }
 
+// 资产列表查询参数（服务端分页 + 筛选 + 排序）
+export interface AssetQuery {
+  keyword: string
+  taskId: string
+  protocol: string // all / http / https / tcp
+  status: string   // all / ok / warn
+  sort: string     // recent / host / port
+  page: number
+  pageSize: number
+}
+
+// 资产分页结果
+export interface AssetPage {
+  items: Asset[]
+  total: number
+  page: number
+  pageSize: number
+}
+
 export interface Progress {
   taskId: string
   stage: string

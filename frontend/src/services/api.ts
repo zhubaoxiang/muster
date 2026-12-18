@@ -1,13 +1,14 @@
-import type { Asset, AssetChange, AssetMeta, BuiltinPorts, CleanupOptions, CleanupResult, DashboardStats, DataInfo, ImportResult, Progress, RiskFinding, RiskSummary, ScanRequest, ScheduleStatus, Settings, TaskMeta, Theme } from '../types'
+import type { Asset, AssetChange, AssetMeta, AssetPage, AssetQuery, BuiltinPorts, CleanupOptions, CleanupResult, DashboardStats, DataInfo, ImportResult, Progress, RiskFinding, RiskSummary, ScanRequest, ScheduleStatus, Settings, TaskMeta, Theme } from '../types'
 
 // Go 侧 Wails 绑定接口（wails build/dev 时由 wailsjs 自动生成）
 type GoApp = {
   StartScan(req: ScanRequest): Promise<string>
   StopScan(): Promise<void>
   GetAssets(limit: number): Promise<Asset[]>
+  QueryAssets(q: AssetQuery): Promise<AssetPage>
   GetChanges(limit: number): Promise<AssetChange[]>
   GetTasks(): Promise<TaskMeta[]>
-  ExportAssets(format: string, assets: Asset[]): Promise<string>
+  ExportAssetsByQuery(format: string, q: AssetQuery): Promise<string>
   ImportTargets(): Promise<ImportResult>
   GetBuiltinPorts(): Promise<BuiltinPorts>
   GetSettings(): Promise<Settings>
@@ -148,13 +149,30 @@ const mockApp: GoApp = {
   async GetAssets(limit: number): Promise<Asset[]> {
     return mockAssets.slice(0, limit)
   },
+  async QueryAssets(q: AssetQuery): Promise<AssetPage> {
+    const list = filterMockAssets(q)
+    const pageSize = Math.min(200, Math.max(1, q.pageSize || 50))
+    const page = Math.max(1, q.page || 1)
+    const start = (page - 1) * pageSize
+    const items = list.slice(start, start + pageSize).map(a => ({ ...a }))
+    // 演示模式同样给当前页资产附上风险等级，保持与真机一致
+    const rank: Record<string, number> = { high: 3, medium: 2, low: 1 }
+    const levelByKey = new Map<string, string>()
+    for (const f of mockRiskFindings()) {
+      const key = `${f.host}:${f.port}`
+      if (!levelByKey.has(key) || rank[f.level] > rank[levelByKey.get(key) || '']) levelByKey.set(key, f.level)
+    }
+    for (const a of items) a.riskLevel = (levelByKey.get(`${a.host}:${a.port}`) || '') as Asset['riskLevel']
+    return { items, total: list.length, page, pageSize }
+  },
   async GetChanges(limit: number): Promise<AssetChange[]> {
     return mockChanges.slice(0, limit)
   },
   async GetTasks(): Promise<TaskMeta[]> {
     return mockTasks
   },
-  async ExportAssets(format: string, assets: Asset[]): Promise<string> {
+  async ExportAssetsByQuery(format: string, q: AssetQuery): Promise<string> {
+    const assets = filterMockAssets(q)
     const isCSV = format.toLowerCase() === 'csv'
     const content = isCSV ? buildCSV(assets) : buildHTML(assets)
     const ext = isCSV ? 'csv' : 'html'
@@ -265,6 +283,24 @@ const mockTasks: TaskMeta[] = [{
   startedAt: new Date(Date.now() - 300000).toISOString(), finishedAt: new Date().toISOString()
 }]
 
+// 演示模式的筛选/排序（与后端 store.QueryAssets 口径一致），供分页与导出共用
+function filterMockAssets(q: AssetQuery): Asset[] {
+  let list = mockAssets.slice()
+  if (q.taskId) list = list.filter(a => a.taskId === q.taskId)
+  const kw = (q.keyword || '').trim().toLowerCase()
+  if (kw) {
+    list = list.filter(a => [a.host, a.port, a.scheme, a.title, a.server, a.taskId, ...(a.fingerprint || [])]
+      .map(v => String(v ?? '').toLowerCase()).some(v => v.includes(kw)))
+  }
+  if (q.protocol && q.protocol !== 'all') list = list.filter(a => a.scheme === q.protocol)
+  if (q.status === 'ok') list = list.filter(a => a.scheme === 'tcp' || a.status < 400)
+  else if (q.status === 'warn') list = list.filter(a => a.scheme !== 'tcp' && a.status >= 400)
+  if (q.sort === 'host') list.sort((a, b) => a.host.localeCompare(b.host, undefined, { numeric: true }) || a.port - b.port)
+  else if (q.sort === 'port') list.sort((a, b) => a.port - b.port || a.host.localeCompare(b.host))
+  else list.sort((a, b) => (b.lastSeen || '').localeCompare(a.lastSeen || ''))
+  return list
+}
+
 // 演示风险数据：基于 mockAssets 里几台主机做简单规则演示（与真机 ai 规则口径一致）
 function mockRiskFindings(): RiskFinding[] {
   const out: RiskFinding[] = []
@@ -316,6 +352,16 @@ export const api: GoApp = {
     const a = nativeApp()
     return asList(a ? a.GetAssets(limit) : mockApp.GetAssets(limit))
   },
+  QueryAssets(q) {
+    const a = nativeApp()
+    // Go 端空结果可能返回 nil slice，这里统一兜底成空数组
+    return Promise.resolve(a ? a.QueryAssets(q) : mockApp.QueryAssets(q)).then((r): AssetPage => ({
+      items: Array.isArray(r?.items) ? r.items : [],
+      total: r?.total ?? 0,
+      page: r?.page ?? q.page ?? 1,
+      pageSize: r?.pageSize ?? q.pageSize ?? 50
+    }))
+  },
   GetChanges(limit) {
     const a = nativeApp()
     return asList(a ? a.GetChanges(limit) : mockApp.GetChanges(limit))
@@ -324,9 +370,9 @@ export const api: GoApp = {
     const a = nativeApp()
     return asList(a ? a.GetTasks() : mockApp.GetTasks())
   },
-  ExportAssets(format, assets) {
+  ExportAssetsByQuery(format, q) {
     const a = nativeApp()
-    return a ? a.ExportAssets(format, assets) : mockApp.ExportAssets(format, assets)
+    return a ? a.ExportAssetsByQuery(format, q) : mockApp.ExportAssetsByQuery(format, q)
   },
   ImportTargets() {
     const a = nativeApp()

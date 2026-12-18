@@ -10,8 +10,8 @@ export function CleanupData(arg1) {
   return window['go']['main']['App']['CleanupData'](arg1);
 }
 
-export function ExportAssets(arg1, arg2) {
-  return window['go']['main']['App']['ExportAssets'](arg1, arg2);
+export function ExportAssetsByQuery(arg1, arg2) {
+  return window['go']['main']['App']['ExportAssetsByQuery'](arg1, arg2);
 }
 
 export function GetAssets(arg1) {
@@ -60,6 +60,10 @@ export function ImportTargets() {
 
 export function OpenDataDir() {
   return window['go']['main']['App']['OpenDataDir']();
+}
+
+export function QueryAssets(arg1) {
+  return window['go']['main']['App']['QueryAssets'](arg1);
 }
 
 export function SaveSettings(arg1) {

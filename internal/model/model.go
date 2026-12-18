@@ -47,6 +47,26 @@ type AssetMeta struct {
 	Note       string `json:"note"`
 }
 
+// AssetQuery 资产列表查询参数：筛选、排序、分页全部下推到数据库执行，
+// 避免资产量大时一次把全表返回前端。
+type AssetQuery struct {
+	Keyword  string `json:"keyword"`  // 模糊匹配主机/端口/协议/标题/服务/指纹/任务ID
+	TaskID   string `json:"taskId"`   // 按任务筛选，空 = 全部
+	Protocol string `json:"protocol"` // all / http / https / tcp
+	Status   string `json:"status"`   // all / ok / warn
+	Sort     string `json:"sort"`     // recent / host / port
+	Page     int    `json:"page"`     // 页码，从 1 开始
+	PageSize int    `json:"pageSize"` // 每页条数，默认 50，上限 200
+}
+
+// AssetPage 资产列表分页结果。
+type AssetPage struct {
+	Items    []Asset `json:"items"`
+	Total    int     `json:"total"`    // 符合筛选条件的总条数（不受分页影响）
+	Page     int     `json:"page"`
+	PageSize int     `json:"pageSize"`
+}
+
 // AssetChange 资产变更记录：本轮扫描对比上一轮快照产生的 diff。
 // ChangeType: added（新发现）/ changed（指纹、标题、状态等变化）/ removed（扫描范围内消失）。
 type AssetChange struct {
