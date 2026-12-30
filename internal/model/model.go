@@ -37,6 +37,22 @@ type Asset struct {
 	// RiskLevel/RiskTags 由风险规则实时计算，不入库（列表/大盘查询时填充）
 	RiskLevel string   `json:"riskLevel,omitempty"` // high / medium / low / ""
 	RiskTags  []string `json:"riskTags,omitempty"`
+	AIScore   int      `json:"aiScore"` // AI 风险评分 0-100，-1 表示尚未评分
+}
+
+// AssetRiskScore AI 对单条资产的综合风险评分与研判结论（入库持久化）。
+type AssetRiskScore struct {
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	Scheme    string `json:"scheme"`
+	Score     int    `json:"score"`     // 0-100
+	Level     string `json:"level"`     // critical / high / medium / low / none
+	Reason    string `json:"reason"`    // 一句话评分理由
+	Advice    string `json:"advice"`    // 处置建议
+	Evidence  string `json:"evidence"`  // 判定依据（服务/指纹/风险标签）
+	RuleLevel string `json:"ruleLevel"` // 规则基线等级，便于对比 AI 是否调整
+	Model     string `json:"model"`     // 评分来源模型名；规则降级时为 "rule"
+	ScoredAt  string `json:"scoredAt"`
 }
 
 // AssetMeta 人工标注的可更新字段（与 Asset 的标注子集对应）

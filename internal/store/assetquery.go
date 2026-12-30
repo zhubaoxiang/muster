@@ -63,6 +63,8 @@ func assetOrderBy(sort string) string {
 		return "host ASC, port ASC, id ASC"
 	case "port":
 		return "port ASC, host ASC, id ASC"
+	case "risk", "score":
+		return "ai_score DESC, id DESC"
 	default:
 		return "last_seen DESC, id DESC"
 	}
@@ -81,7 +83,7 @@ func (s *Store) scanAssetRows(query string, args ...any) ([]model.Asset, error) 
 		var a model.Asset
 		var fp, fs, ls string
 		if err := rows.Scan(&a.ID, &a.Host, &a.Port, &a.Scheme, &a.Status, &a.Title,
-			&a.Server, &fp, &a.TaskID, &fs, &ls, &a.Group, &a.Owner, &a.Importance, &a.Note); err != nil {
+			&a.Server, &fp, &a.TaskID, &fs, &ls, &a.Group, &a.Owner, &a.Importance, &a.Note, &a.AIScore); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(fp), &a.Fingerprint)
@@ -96,7 +98,7 @@ func (s *Store) scanAssetRows(query string, args ...any) ([]model.Asset, error) 
 }
 
 const assetSelectCols = `SELECT id, host, port, scheme, status, title, server,
-	fingerprint, task_id, first_seen, last_seen, grp, owner, importance, note FROM assets`
+	fingerprint, task_id, first_seen, last_seen, grp, owner, importance, note, ai_score FROM assets`
 
 // QueryAssets 服务端分页查询资产：筛选、排序、分页都在数据库完成，只返回当前页。
 // 当前页资产附带实时计算的风险等级/标签（AttachRisk），供列表高亮。

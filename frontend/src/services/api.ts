@@ -1,4 +1,4 @@
-import type { AISettings, AgentReport, Asset, AssetChange, AssetMeta, AssetPage, AssetQuery, BuiltinPorts, CleanupOptions, CleanupResult, DashboardStats, DataInfo, ImportResult, LearnedRule, Progress, RiskFinding, RiskSummary, ScanRequest, ScheduleStatus, Settings, TaskMeta, Theme } from '../types'
+import type { AISettings, AgentReport, Asset, AssetChange, AssetMeta, AssetPage, AssetQuery, AssetRiskScore, BuiltinPorts, CleanupOptions, CleanupResult, DashboardStats, DataInfo, ImportResult, LearnedRule, Progress, RiskFinding, RiskSummary, ScanRequest, ScheduleStatus, Settings, TaskMeta, Theme } from '../types'
 
 // Go 侧 Wails 绑定接口（wails build/dev 时由 wailsjs 自动生成）
 type GoApp = {
@@ -27,6 +27,8 @@ type GoApp = {
   GetLearnedRules(): Promise<LearnedRule[]>
   DeleteLearnedRule(id: number): Promise<void>
   TestAIConnection(cfg: AISettings): Promise<string>
+  GetAssetRiskScores(limit: number): Promise<AssetRiskScore[]>
+  RescoreAssets(): Promise<number>
 }
 
 declare global {
@@ -130,7 +132,7 @@ const mockApp: GoApp = {
       const mk = (suffix: number, port: number, scheme: string, status: number, title: string, server: string, fp: string[]): Asset => ({
         id: suffix, host: `${baseIP}.${suffix}`, port, scheme, status, title, server, fingerprint: fp,
         taskId, firstSeen: now, lastSeen: now,
-        group: '', owner: '', importance: '', note: '', riskLevel: '', riskTags: []
+        group: '', owner: '', importance: '', note: '', riskLevel: '', riskTags: [], aiScore: -1
       })
       const fake: Asset[] = [
         mk(1, 80, 'http', 200, '路由器管理登录', 'nginx', ['Nginx', 'Login-Form']),
@@ -292,7 +294,25 @@ const mockApp: GoApp = {
   async TestAIConnection(cfg: AISettings): Promise<string> {
     if (!cfg?.endpoint || !cfg?.model) throw new Error('请先填写服务地址与模型名')
     return `连接成功 · ${cfg.protocol || 'openai'} · ${cfg.model}（演示模式）`
-  }
+  },
+  async GetAssetRiskScores(limit: number): Promise<AssetRiskScore[]> {
+    const high = new Set([3306, 5432, 6379, 27017, 2375, 9200, 11211])
+    const mid = new Set([8080, 8443, 9000, 9090, 8161, 15672])
+    return mockAssets.slice(0, limit).map(a => {
+      const score = high.has(a.port) ? 86 : mid.has(a.port) ? 52 : 18
+      const level: AssetRiskScore['level'] = score >= 80 ? 'critical' : score >= 60 ? 'high' : score >= 35 ? 'medium' : score >= 15 ? 'low' : 'none'
+      return {
+        host: a.host, port: a.port, scheme: a.scheme, score,
+        level,
+        reason: `（演示模式）规则基线评分 · ${a.server || a.title || '普通服务'}`,
+        advice: '结合业务确认暴露范围，必要时限制来源 IP',
+        evidence: `${a.host}:${a.port} · ${a.server || a.title || ''}`,
+        ruleLevel: high.has(a.port) ? 'high' : mid.has(a.port) ? 'medium' : '',
+        model: 'rule', scoredAt: new Date().toISOString()
+      }
+    }).sort((x, y) => y.score - x.score)
+  },
+  async RescoreAssets(): Promise<number> { return mockAssets.length }
 }
 
 // mock 演示数据：浏览器模式下也能看到变更记录与任务历史视图
@@ -472,6 +492,14 @@ export const api: GoApp = {
   TestAIConnection(cfg) {
     const a = nativeApp()
     return a ? a.TestAIConnection(cfg) : mockApp.TestAIConnection(cfg)
+  },
+  GetAssetRiskScores(limit) {
+    const a = nativeApp()
+    return asList(a ? a.GetAssetRiskScores(limit) : mockApp.GetAssetRiskScores(limit))
+  },
+  RescoreAssets() {
+    const a = nativeApp()
+    return a ? a.RescoreAssets() : mockApp.RescoreAssets()
   }
 }
 

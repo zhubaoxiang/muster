@@ -12,6 +12,8 @@ export function DeleteLearnedRule(arg1:number):Promise<void>;
 
 export function ExportAssetsByQuery(arg1:string,arg2:model.AssetQuery):Promise<string>;
 
+export function GetAssetRiskScores(arg1:number):Promise<Array<model.AssetRiskScore>>;
+
 export function GetAssets(arg1:number):Promise<Array<model.Asset>>;
 
 export function GetBuiltinPorts():Promise<model.BuiltinPorts>;
@@ -39,6 +41,8 @@ export function ImportTargets():Promise<model.ImportResult>;
 export function OpenDataDir():Promise<void>;
 
 export function QueryAssets(arg1:model.AssetQuery):Promise<model.AssetPage>;
+
+export function RescoreAssets():Promise<number>;
 
 export function SaveSettings(arg1:model.Settings):Promise<void>;
 

@@ -22,6 +22,10 @@ export function ExportAssetsByQuery(arg1, arg2) {
   return window['go']['main']['App']['ExportAssetsByQuery'](arg1, arg2);
 }
 
+export function GetAssetRiskScores(arg1) {
+  return window['go']['main']['App']['GetAssetRiskScores'](arg1);
+}
+
 export function GetAssets(arg1) {
   return window['go']['main']['App']['GetAssets'](arg1);
 }
@@ -76,6 +80,10 @@ export function OpenDataDir() {
 
 export function QueryAssets(arg1) {
   return window['go']['main']['App']['QueryAssets'](arg1);
+}
+
+export function RescoreAssets() {
+  return window['go']['main']['App']['RescoreAssets']();
 }
 
 export function SaveSettings(arg1) {

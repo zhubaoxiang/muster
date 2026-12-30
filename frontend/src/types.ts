@@ -28,6 +28,21 @@ export interface Asset {
   // 风险（实时计算）
   riskLevel?: '' | 'high' | 'medium' | 'low'
   riskTags?: string[]
+  aiScore: number // 0-100，-1 表示尚未评分
+}
+
+export interface AssetRiskScore {
+  host: string
+  port: number
+  scheme: string
+  score: number
+  level: 'critical' | 'high' | 'medium' | 'low' | 'none'
+  reason: string
+  advice: string
+  evidence: string
+  ruleLevel: string
+  model: string
+  scoredAt: string
 }
 
 export interface AssetMeta {

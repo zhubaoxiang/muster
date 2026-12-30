@@ -74,6 +74,7 @@ export namespace model {
 	    note: string;
 	    riskLevel?: string;
 	    riskTags?: string[];
+	    aiScore: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Asset(source);
@@ -98,6 +99,7 @@ export namespace model {
 	        this.note = source["note"];
 	        this.riskLevel = source["riskLevel"];
 	        this.riskTags = source["riskTags"];
+	        this.aiScore = source["aiScore"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -239,6 +241,38 @@ export namespace model {
 	        this.sort = source["sort"];
 	        this.page = source["page"];
 	        this.pageSize = source["pageSize"];
+	    }
+	}
+	export class AssetRiskScore {
+	    host: string;
+	    port: number;
+	    scheme: string;
+	    score: number;
+	    level: string;
+	    reason: string;
+	    advice: string;
+	    evidence: string;
+	    ruleLevel: string;
+	    model: string;
+	    scoredAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AssetRiskScore(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.scheme = source["scheme"];
+	        this.score = source["score"];
+	        this.level = source["level"];
+	        this.reason = source["reason"];
+	        this.advice = source["advice"];
+	        this.evidence = source["evidence"];
+	        this.ruleLevel = source["ruleLevel"];
+	        this.model = source["model"];
+	        this.scoredAt = source["scoredAt"];
 	    }
 	}
 	export class PortInfo {

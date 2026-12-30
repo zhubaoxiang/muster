@@ -73,12 +73,12 @@ func (s *Store) DeleteLearnedRule(id int64) error {
 // GetAssetByKey 按 (host, port, scheme) 查询单条资产，供 Agent 研判使用。
 func (s *Store) GetAssetByKey(host string, port int, scheme string) (model.Asset, bool, error) {
 	row := s.db.QueryRow(`SELECT id, host, port, scheme, status, title, server, fingerprint,
-		task_id, first_seen, last_seen, grp, owner, importance, note
+		task_id, first_seen, last_seen, grp, owner, importance, note, ai_score
 		FROM assets WHERE host = ? AND port = ? AND scheme = ?`, host, port, scheme)
 	var a model.Asset
 	var fp, fs, ls string
 	if err := row.Scan(&a.ID, &a.Host, &a.Port, &a.Scheme, &a.Status, &a.Title, &a.Server,
-		&fp, &a.TaskID, &fs, &ls, &a.Group, &a.Owner, &a.Importance, &a.Note); err != nil {
+		&fp, &a.TaskID, &fs, &ls, &a.Group, &a.Owner, &a.Importance, &a.Note, &a.AIScore); err != nil {
 		if err == sql.ErrNoRows {
 			return model.Asset{}, false, nil
 		}
@@ -99,7 +99,7 @@ func (s *Store) RelatedAssets(host string, excludePort int, limit int) ([]model.
 		limit = 20
 	}
 	rows, err := s.db.Query(`SELECT id, host, port, scheme, status, title, server, fingerprint,
-		task_id, first_seen, last_seen, grp, owner, importance, note
+		task_id, first_seen, last_seen, grp, owner, importance, note, ai_score
 		FROM assets WHERE host = ? AND port <> ? ORDER BY port ASC LIMIT ?`, host, excludePort, limit)
 	if err != nil {
 		return nil, err
@@ -110,7 +110,7 @@ func (s *Store) RelatedAssets(host string, excludePort int, limit int) ([]model.
 		var a model.Asset
 		var fp, fs, ls string
 		if err := rows.Scan(&a.ID, &a.Host, &a.Port, &a.Scheme, &a.Status, &a.Title, &a.Server,
-			&fp, &a.TaskID, &fs, &ls, &a.Group, &a.Owner, &a.Importance, &a.Note); err != nil {
+			&fp, &a.TaskID, &fs, &ls, &a.Group, &a.Owner, &a.Importance, &a.Note, &a.AIScore); err != nil {
 			return nil, err
 		}
 		a.FirstSeen, a.LastSeen = parseTime(fs), parseTime(ls)

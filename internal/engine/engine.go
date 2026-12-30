@@ -328,7 +328,60 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 			}
 		}
 	}
+	// AI 风险评分：对本轮资产做综合评分（规则基线 + LLM），模型不可用降级为规则分。
+	if ctx.Err() == nil && len(foundAssets) > 0 {
+		e.scoreAssets(ctx, taskID, foundAssets, emit)
+	}
 	emit(model.Progress{TaskID: taskID, Stage: "summary", Found: found})
+}
+
+const maxScoreAssets = 200
+
+// scoreAssets 在扫描收尾批量评分并落库。限额 200 条，优先覆盖有风险命中的资产。
+func (e *Engine) scoreAssets(ctx context.Context, taskID string, foundAssets map[string]model.Asset,
+	emit func(model.Progress)) {
+	inputs := make([]ai.ScoreInput, 0, len(foundAssets))
+	for _, a := range foundAssets {
+		inputs = append(inputs, ai.ScoreInput{Asset: a, Findings: ai.EvaluateAsset(a)})
+	}
+	sort.Slice(inputs, func(i, j int) bool {
+		ri, rj := len(inputs[i].Findings), len(inputs[j].Findings)
+		if ri != rj {
+			return ri > rj
+		}
+		if inputs[i].Asset.Host != inputs[j].Asset.Host {
+			return inputs[i].Asset.Host < inputs[j].Asset.Host
+		}
+		return inputs[i].Asset.Port < inputs[j].Asset.Port
+	})
+	if len(inputs) > maxScoreAssets {
+		inputs = inputs[:maxScoreAssets]
+	}
+
+	var scores []model.AssetRiskScore
+	var err error
+	llm := e.analyzer.LLM
+	if e.analyzer.EnableLLM && llm != nil && llm.Enabled() {
+		scores, err = ai.ScoreBatch(ctx, llm, inputs)
+	}
+	if err != nil || len(scores) == 0 {
+		scores = ai.BuildBaselineResults(inputs, "rule")
+		emit(model.Progress{TaskID: taskID, Stage: "ai-score", Error: "AI 评分降级为规则基线: " + fmt.Sprint(err)})
+	}
+	if e.store != nil {
+		if err := e.store.UpsertRiskScores(scores); err != nil {
+			emit(model.Progress{TaskID: taskID, Stage: "ai-score", Error: "保存 AI 评分失败: " + err.Error()})
+			return
+		}
+	}
+	top := 0
+	for _, s := range scores {
+		if s.Score > top {
+			top = s.Score
+		}
+	}
+	emit(model.Progress{TaskID: taskID, Stage: "ai-score", Found: len(scores),
+		Current: fmt.Sprintf("AI 风险评分 %d 条 · 最高 %d 分", len(scores), top)})
 }
 
 func assetURL(a model.Asset) string {

@@ -155,6 +155,7 @@ func (s *Store) migrate() error {
 		`ALTER TABLE assets ADD COLUMN owner TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE assets ADD COLUMN importance TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE assets ADD COLUMN note TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE assets ADD COLUMN ai_score INTEGER NOT NULL DEFAULT -1`,
 		`CREATE INDEX IF NOT EXISTS idx_assets_task ON assets(task_id)`,
 		`CREATE TABLE IF NOT EXISTS settings (
 			key TEXT PRIMARY KEY,
@@ -193,6 +194,7 @@ func (s *Store) migrate() error {
 			detail TEXT NOT NULL DEFAULT '',
 			detected_at TEXT NOT NULL
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_assets_ai_score ON assets(ai_score DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_changes_task ON asset_changes(task_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_changes_time ON asset_changes(detected_at)`,
 		// LLM 识别结论沉淀规则：同类 banner 下次直接走规则，零成本复用
@@ -205,6 +207,21 @@ func (s *Store) migrate() error {
 			source TEXT NOT NULL DEFAULT 'llm',
 			created_at TEXT NOT NULL,
 			UNIQUE(signal, label)
+		)`,
+		// AI 风险评分明细：分数冗余到 assets.ai_score 供排序，理由/建议/依据存这里
+		`CREATE TABLE IF NOT EXISTS asset_risk_scores (
+			host TEXT NOT NULL,
+			port INTEGER NOT NULL,
+			scheme TEXT NOT NULL,
+			score INTEGER NOT NULL,
+			level TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			advice TEXT NOT NULL DEFAULT '',
+			evidence TEXT NOT NULL DEFAULT '',
+			rule_level TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			scored_at TEXT NOT NULL,
+			PRIMARY KEY(host, port, scheme)
 		)`,
 	}
 	for _, q := range stmts {
@@ -266,7 +283,7 @@ func (s *Store) UpsertAssets(assets []model.Asset) error {
 
 func (s *Store) ListAssets(limit int) ([]model.Asset, error) {
 	rows, err := s.db.Query(`SELECT id, host, port, scheme, status, title, server,
-		fingerprint, task_id, first_seen, last_seen, grp, owner, importance, note
+		fingerprint, task_id, first_seen, last_seen, grp, owner, importance, note, ai_score
 		FROM assets ORDER BY last_seen DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -281,7 +298,7 @@ func (s *Store) ListAssets(limit int) ([]model.Asset, error) {
 		var fp, fs, ls string
 		// modernc/sqlite 返回 TEXT 为 string，手动解析为 time.Time
 		if err := rows.Scan(&a.ID, &a.Host, &a.Port, &a.Scheme, &a.Status, &a.Title,
-			&a.Server, &fp, &a.TaskID, &fs, &ls, &a.Group, &a.Owner, &a.Importance, &a.Note); err != nil {
+			&a.Server, &fp, &a.TaskID, &fs, &ls, &a.Group, &a.Owner, &a.Importance, &a.Note, &a.AIScore); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(fp), &a.Fingerprint)

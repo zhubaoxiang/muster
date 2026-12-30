@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, isNativeNow, onProgress } from './services/api'
-import type { AgentReport, Asset, AssetChange, AssetMeta, AssetQuery, BuiltinPorts, DashboardStats, LearnedRule, PortInfo, PortSelection, Progress, RiskFinding, RiskSummary, ScheduleStatus, Settings, TaskMeta, Theme } from './types'
+import type { AgentReport, Asset, AssetChange, AssetMeta, AssetQuery, AssetRiskScore, BuiltinPorts, DashboardStats, LearnedRule, PortInfo, PortSelection, Progress, RiskFinding, RiskSummary, ScheduleStatus, Settings, TaskMeta, Theme } from './types'
 import InfoTip from './components/InfoTip.vue'
 import logoLight from './assets/logo.png'
 
@@ -293,6 +293,9 @@ const activeTab = ref<'dashboard' | 'assets' | 'risks' | 'changes' | 'tasks'>('d
 const dashboard = ref<DashboardStats | null>(null)
 const riskFindings = ref<RiskFinding[]>([])
 const riskSummary = ref<RiskSummary>({ high: 0, medium: 0, low: 0, total: 0 })
+const riskScores = ref<AssetRiskScore[]>([])
+const rescoreBusy = ref(false)
+const rescoreNote = ref('')
 const scheduleStatus = ref<ScheduleStatus | null>(null)
 const riskLevelFilter = ref('all')
 const selectedTaskId = ref('') // 空 = 全部任务
@@ -779,7 +782,43 @@ async function loadRisks() {
   try {
     riskFindings.value = await api.GetRiskFindings()
     riskSummary.value = await api.GetRiskSummary()
+    riskScores.value = await api.GetAssetRiskScores(10)
   } catch (e) { /* 风险数据不可用时不影响主流程 */ }
+}
+
+async function rescoreAssets() {
+  rescoreBusy.value = true
+  rescoreNote.value = ''
+  try {
+    const n = await api.RescoreAssets()
+    rescoreNote.value = `已重新评分 ${n} 条资产`
+    await loadRisks()
+    refreshAssets()
+  } catch (e: any) {
+    rescoreNote.value = `评分失败: ${e?.message ?? e}`
+  } finally {
+    rescoreBusy.value = false
+  }
+}
+
+function scoreLevel(score: number): string {
+  if (score >= 80) return 'critical'
+  if (score >= 60) return 'high'
+  if (score >= 35) return 'medium'
+  if (score >= 15) return 'low'
+  return 'none'
+}
+
+function scoreLevelCN(level: string): string {
+  return { critical: '极高', high: '高危', medium: '中危', low: '低危', none: '安全' }[level] || '—'
+}
+
+function jumpToScoreAsset(s: AssetRiskScore) {
+  searchText.value = `${s.host}:${s.port}`
+  protocolFilter.value = 'all'
+  statusFilter.value = 'all'
+  selectedTaskId.value = ''
+  switchTab('assets')
 }
 
 async function loadSchedule() {
@@ -1214,6 +1253,33 @@ function pct(): number {
             <option value="medium">中危</option><option value="low">低危</option>
           </select>
         </div>
+        <div class="score-board">
+          <div class="score-board-head">
+            <div>
+              <span class="score-board-title">✦ AI 风险评分 Top 10</span>
+              <span class="dim score-board-sub"> · 规则基线 + 模型综合研判，分数越高越应优先处置</span>
+            </div>
+            <button class="btn ghost btn-sm" :disabled="rescoreBusy" @click="rescoreAssets">
+              {{ rescoreBusy ? '评分中…' : '重新评分' }}
+            </button>
+          </div>
+          <div v-if="rescoreNote" class="setting-hint dim">{{ rescoreNote }}</div>
+          <div v-if="riskScores.length" class="score-list">
+            <div v-for="s in riskScores" :key="`${s.host}:${s.port}:${s.scheme}`" class="score-row"
+              :title="`${s.advice || ''}\n依据：${s.evidence || ''}\n来源：${s.model}`" @click="jumpToScoreAsset(s)">
+              <div class="score-num" :class="s.level">{{ s.score }}</div>
+              <div class="score-main">
+                <div class="score-line">
+                  <span class="mono score-target">{{ s.host }}:{{ s.port }}</span>
+                  <span class="score-level" :class="s.level">{{ scoreLevelCN(s.level) }}</span>
+                  <span class="dim score-reason">{{ s.reason }}</span>
+                </div>
+                <div class="score-bar"><span :class="s.level" :style="{ width: s.score + '%' }"></span></div>
+              </div>
+            </div>
+          </div>
+          <div v-else class="dim score-empty">完成一次探测或点「重新评分」后生成 AI 风险评分</div>
+        </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>等级</th><th>资产</th><th>风险</th><th>判定依据</th><th>说明与建议</th></tr></thead>
@@ -1245,7 +1311,7 @@ function pct(): number {
           </select>
           <select v-model="sortBy" title="排序方式">
             <option value="recent">最近发现</option><option value="host">按主机</option>
-            <option value="port">按端口</option>
+            <option value="port">按端口</option><option value="risk">按 AI 风险分</option>
           </select>
           <select v-model="selectedTaskId" title="按任务筛选">
             <option value="">全部任务</option>
@@ -1278,7 +1344,7 @@ function pct(): number {
             <thead>
               <tr>
                 <th>目标</th><th>协议</th><th>状态</th><th>标题</th>
-                <th>服务</th><th>指纹</th>
+                <th>服务</th><th>指纹</th><th>AI 评分</th>
                 <th>分组 <InfoTip align="right" text="人工标注，点击单元格编辑；重扫不会覆盖。" /></th>
                 <th>重要度</th><th>责任人</th><th>最近发现</th>
               </tr>
@@ -1300,6 +1366,11 @@ function pct(): number {
                   <span v-for="f in a.fingerprint" :key="f" class="tag" :class="{ 'os-tag': String(f).startsWith('OS:') }">{{ f }}</span>
                   <span v-if="!a.fingerprint?.length" class="dim">—</span>
                 </td>
+                <td>
+                  <span v-if="a.aiScore >= 0" class="score-badge" :class="scoreLevel(a.aiScore)"
+                    :title="`AI 风险评分 ${a.aiScore}/100`">{{ a.aiScore }}</span>
+                  <span v-else class="dim">—</span>
+                </td>
                 <td><input class="cell-input" v-model="a.group" placeholder="—" @change="saveAssetMeta(a)" @blur="saveAssetMeta(a)" /></td>
                 <td>
                   <select class="cell-select" v-model="a.importance" @change="saveAssetMeta(a)">
@@ -1311,7 +1382,7 @@ function pct(): number {
                 <td class="dim">{{ fmtTime(a.lastSeen) }}</td>
               </tr>
               <tr v-if="!assets.length">
-                <td colspan="10" class="empty">
+                <td colspan="11" class="empty">
                   {{ assetTotal ? '没有符合当前筛选条件的资产' : '暂无资产：目标在默认端口（80/443/8080 等）上没有响应 HTTP 的服务，或网络不可达' }}
                 </td>
               </tr>
@@ -1996,4 +2067,35 @@ tr.risk-high { background: var(--danger-bg); }
 .agent-rec { font-size: 13px; line-height: 1.6; margin-bottom: 10px; }
 .agent-evidence { margin: 0; padding-left: 20px; font-size: 12px; line-height: 1.7; color: var(--text-dim); }
 .agent-evidence li { margin-bottom: 4px; word-break: break-word; }
+
+/* ---- AI 风险评分 ---- */
+.score-board { border: 1px solid var(--border); border-radius: 10px; background: var(--btn-bg); padding: 10px 12px; margin-bottom: 12px; }
+.score-board-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.score-board-title { font-size: 13px; font-weight: 600; color: var(--tag-text); }
+.score-board-sub { font-size: 12px; }
+.score-list { display: flex; flex-direction: column; gap: 6px; }
+.score-row { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 7px;
+  background: var(--card-bg); border: 1px solid var(--border); cursor: pointer; }
+.score-row:hover { border-color: var(--brand); }
+.score-num { width: 36px; text-align: center; font-weight: 700; font-size: 14px; border-radius: 6px; padding: 3px 0; flex: none; }
+.score-main { flex: 1; min-width: 0; }
+.score-line { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 4px; }
+.score-target { font-weight: 600; flex: none; }
+.score-level { font-size: 11px; padding: 1px 6px; border-radius: 4px; font-weight: 600; flex: none; }
+.score-reason { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.score-bar { height: 4px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.score-bar span { display: block; height: 100%; border-radius: 3px; }
+.score-empty { font-size: 12px; padding: 6px 0; }
+.score-badge { display: inline-flex; min-width: 30px; justify-content: center; padding: 2px 6px;
+  border-radius: 6px; font-size: 12px; font-weight: 700; }
+.score-num.critical, .score-level.critical, .score-badge.critical { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }
+.score-num.high, .score-level.high, .score-badge.high { background: var(--danger-bg); color: var(--warn); }
+.score-num.medium, .score-level.medium, .score-badge.medium { background: var(--badge-mock-bg); color: var(--badge-mock-text); }
+.score-num.low, .score-level.low, .score-badge.low { background: var(--tag-bg); color: var(--brand); }
+.score-num.none, .score-level.none, .score-badge.none { background: var(--badge-native-bg); color: var(--ok); }
+.score-bar span.critical { background: var(--danger-border); }
+.score-bar span.high { background: var(--warn); }
+.score-bar span.medium { background: var(--badge-mock-text); }
+.score-bar span.low { background: var(--brand); }
+.score-bar span.none { background: var(--ok); }
 </style>

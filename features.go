@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	"muster/internal/agent"
@@ -192,4 +193,65 @@ func (a *App) TestAIConnection(cfg model.AISettings) (string, error) {
 		return "", fmt.Errorf("连接失败: %w", err)
 	}
 	return fmt.Sprintf("连接成功 · %s · %s", llm.Protocol(), llm.ModelName()), nil
+}
+
+// GetAssetRiskScores 按分数从高到低返回 AI 风险评分，供风险页榜单展示。
+func (a *App) GetAssetRiskScores(limit int) ([]model.AssetRiskScore, error) {
+	st, err := a.readyStore()
+	if err != nil {
+		return nil, err
+	}
+	return st.GetRiskScores(limit)
+}
+
+// RescoreAssets 对当前资产库重新做 AI 风险评分（最多 200 条，优先有风险命中的资产）。
+// 模型不可用或失败时降级为规则基线分，保证始终有可解释的分数。
+func (a *App) RescoreAssets() (int, error) {
+	st, err := a.readyStore()
+	if err != nil {
+		return 0, err
+	}
+	assets, err := st.ListAssets(2000)
+	if err != nil {
+		return 0, err
+	}
+	inputs := make([]ai.ScoreInput, 0, len(assets))
+	for _, asset := range assets {
+		inputs = append(inputs, ai.ScoreInput{Asset: asset, Findings: ai.EvaluateAsset(asset)})
+	}
+	sort.Slice(inputs, func(i, j int) bool {
+		ri, rj := len(inputs[i].Findings), len(inputs[j].Findings)
+		if ri != rj {
+			return ri > rj
+		}
+		if inputs[i].Asset.Host != inputs[j].Asset.Host {
+			return inputs[i].Asset.Host < inputs[j].Asset.Host
+		}
+		return inputs[i].Asset.Port < inputs[j].Asset.Port
+	})
+	if len(inputs) > 200 {
+		inputs = inputs[:200]
+	}
+	settings, err := st.GetSettings()
+	if err != nil {
+		return 0, err
+	}
+	llm := ai.NewLLMClient(settings.AI)
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var scores []model.AssetRiskScore
+	if llm.Enabled() {
+		if res, err2 := ai.ScoreBatch(ctx, llm, inputs); err2 == nil {
+			scores = res
+		}
+	}
+	if len(scores) == 0 {
+		scores = ai.BuildBaselineResults(inputs, "rule")
+	}
+	if err := st.UpsertRiskScores(scores); err != nil {
+		return 0, err
+	}
+	return len(scores), nil
 }
