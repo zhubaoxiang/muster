@@ -11,7 +11,10 @@ const defaultSettings: Settings = {
   fastPorts: { disabled: [], extra: [] }, deepPorts: { disabled: [], extra: [] },
   closeToTray: true, notifyOnFinish: true, autoStart: false,
   notifyOnChanges: true, scheduleEnabled: false, scheduleIntervalH: 24, scheduleMode: 'fast',
-  ai: { enableLLM: false, endpoint: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', apiKey: '', timeoutS: 30 }
+  ai: {
+    enableLLM: true, protocol: 'openai', endpoint: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b',
+    apiKey: '', contextWindow: 32768, maxTokens: 2048, temperature: 0.1, timeoutS: 30
+  }
 }
 const settings = ref<Settings>({ ...defaultSettings })
 const showSettings = ref(true)
@@ -53,6 +56,9 @@ const learnedRules = ref<LearnedRule[]>([])
 const agentReport = ref<AgentReport | null>(null)
 const agentBusy = ref('')
 const agentError = ref('')
+const aiTestBusy = ref(false)
+const aiTestMsg = ref('')
+const aiTestErr = ref('')
 
 // 把设置里的扫描默认值填进表单（启动时与保存设置后调用）
 function applySettingsDefaults(s: Settings) {
@@ -84,6 +90,8 @@ async function openSettingsModal() {
   draft.ai = { ...defaultSettings.ai, ...(settings.value.ai ?? {}) }
   settingsError.value = ''
   dataNote.value = ''
+  aiTestMsg.value = ''
+  aiTestErr.value = ''
   showSettingsModal.value = true
   portEditMode.value = 'fast'
   extraPortInput.value = ''
@@ -92,6 +100,33 @@ async function openSettingsModal() {
   loadDataInfo()
   loadBuiltinPorts()
   loadLearnedRules()
+}
+
+// 切换协议时同步服务地址的 /v1 后缀，避免用户手动改（Ollama 原生走 /api，不带 /v1）
+function onAIProtocolChange() {
+  const ep = String(draft.ai.endpoint || '').trim().replace(/\/+$/, '')
+  if (!ep) {
+    draft.ai.endpoint = draft.ai.protocol === 'ollama' ? 'http://127.0.0.1:11434' : 'http://127.0.0.1:11434/v1'
+  } else if (draft.ai.protocol === 'ollama') {
+    draft.ai.endpoint = ep.replace(/\/v1$/, '')
+  } else {
+    draft.ai.endpoint = /\/v1$/.test(ep) ? ep : ep + '/v1'
+  }
+  aiTestMsg.value = ''
+  aiTestErr.value = ''
+}
+
+async function testAIConnection() {
+  aiTestMsg.value = ''
+  aiTestErr.value = ''
+  aiTestBusy.value = true
+  try {
+    aiTestMsg.value = await api.TestAIConnection({ ...draft.ai, enableLLM: true })
+  } catch (e: any) {
+    aiTestErr.value = String(e?.message ?? e ?? '连接失败')
+  } finally {
+    aiTestBusy.value = false
+  }
 }
 
 async function loadLearnedRules() {
@@ -143,11 +178,18 @@ async function saveSettingsModal() {
   next.scheduleIntervalH = Math.min(720, Math.max(1, Number(next.scheduleIntervalH) || 24))
   next.scheduleMode = next.scheduleMode === 'deep' ? 'deep' : 'fast'
   next.ai = {
-    enableLLM: !!next.ai?.enableLLM,
+    enableLLM: true,
+    protocol: ['openai', 'ollama', 'anthropic'].includes(next.ai?.protocol) ? next.ai.protocol : defaultSettings.ai.protocol,
     endpoint: String(next.ai?.endpoint || defaultSettings.ai.endpoint).trim(),
     model: String(next.ai?.model || defaultSettings.ai.model).trim(),
     apiKey: String(next.ai?.apiKey || '').trim(),
+    contextWindow: Math.min(1048576, Math.max(1024, Number(next.ai?.contextWindow) || defaultSettings.ai.contextWindow)),
+    maxTokens: Math.min(32768, Math.max(128, Number(next.ai?.maxTokens) || defaultSettings.ai.maxTokens)),
+    temperature: Math.min(1, Math.max(0, Number.isFinite(Number(next.ai?.temperature)) ? Number(next.ai.temperature) : defaultSettings.ai.temperature)),
     timeoutS: Math.min(120, Math.max(3, Number(next.ai?.timeoutS) || 30))
+  }
+  if (next.ai.maxTokens >= next.ai.contextWindow) {
+    next.ai.maxTokens = Math.max(128, Math.floor(next.ai.contextWindow / 2))
   }
   savingSettings.value = true
   try {
@@ -1471,17 +1513,21 @@ function pct(): number {
             <span v-if="scheduleStatus.lastError" class="warn-text"> · {{ scheduleStatus.lastError }}</span>
           </div>
 
-          <div class="setting-section-title">AI 智能分析
-            <InfoTip align="left" text="规则先跑、零成本；仅规则识别不出的灰色目标批量送 LLM 打标，结论自动沉淀为规则，下次同类特征直接复用。默认连本机 Ollama，资产数据不出内网；深度研判会在护栏内自主决定补探步骤。" />
+          <div class="setting-section-title">AI 模型配置
+            <InfoTip align="left" text="AI 是探测的核心能力，默认启用：规则先跑零成本，仅规则识别不出的灰色目标批量送模型打标并沉淀为规则；深度研判在护栏内自主决定补探步骤。默认连本机 Ollama，资产数据不出内网。" />
           </div>
           <div class="setting-row">
-            <div class="setting-title">启用 AI 分析</div>
-            <input type="checkbox" v-model="draft.ai.enableLLM" />
+            <div class="setting-title">协议</div>
+            <select class="setting-select" v-model="draft.ai.protocol" @change="onAIProtocolChange">
+              <option value="openai">OpenAI 兼容</option>
+              <option value="ollama">Ollama 原生</option>
+              <option value="anthropic">Anthropic Messages</option>
+            </select>
           </div>
           <div class="setting-row">
             <div class="setting-title">服务地址</div>
             <input class="setting-input" type="text" v-model.trim="draft.ai.endpoint"
-              placeholder="http://127.0.0.1:11434/v1" spellcheck="false" />
+              :placeholder="draft.ai.protocol === 'ollama' ? 'http://127.0.0.1:11434' : 'http://127.0.0.1:11434/v1'" spellcheck="false" />
           </div>
           <div class="setting-row">
             <div class="setting-title">模型</div>
@@ -1494,8 +1540,30 @@ function pct(): number {
               placeholder="本地 Ollama 留空" autocomplete="off" />
           </div>
           <div class="setting-row">
+            <div class="setting-title">上下文窗口（token）</div>
+            <input class="num" type="number" min="1024" max="1048576" step="1024" v-model.number="draft.ai.contextWindow" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">最大输出 token</div>
+            <input class="num" type="number" min="128" max="32768" step="128" v-model.number="draft.ai.maxTokens" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">温度</div>
+            <input class="num" type="number" min="0" max="1" step="0.1" v-model.number="draft.ai.temperature" />
+          </div>
+          <div class="setting-row">
             <div class="setting-title">单次超时（秒）</div>
             <input class="num" type="number" min="3" max="120" v-model.number="draft.ai.timeoutS" />
+          </div>
+          <div class="ai-test-row">
+            <button class="btn ghost btn-sm" :disabled="aiTestBusy" @click="testAIConnection">
+              {{ aiTestBusy ? '测试中…' : '测试连接' }}
+            </button>
+            <span v-if="aiTestMsg" class="ai-test-ok">{{ aiTestMsg }}</span>
+            <span v-if="aiTestErr" class="warn-text ai-test-err">{{ aiTestErr }}</span>
+          </div>
+          <div class="setting-hint dim">
+            上下文窗口用于裁剪输入特征预算，避免超出模型长度；最大输出 token 限制单次回复长度。
           </div>
           <div class="setting-hint dim" v-if="learnedRules.length">
             已沉淀 {{ learnedRules.length }} 条识别规则（最近 8 条，点 × 可删除误判）
@@ -1707,6 +1775,11 @@ input.num { width: 80px; flex: none; }
 .setting-title { font-size: 13px; font-weight: 500; }
 .setting-row input.num { width: 96px; flex: none; }
 .setting-input { width: 200px !important; flex: none !important; }
+.setting-select { width: 200px; flex: none; font-size: 13px; padding: 5px 8px; border: 1px solid var(--border-strong);
+  border-radius: 6px; background: var(--input-bg); color: var(--text); }
+.ai-test-row { display: flex; align-items: center; gap: 10px; padding: 8px 0 2px; flex-wrap: wrap; }
+.ai-test-ok { font-size: 12px; color: var(--ok); }
+.ai-test-err { font-size: 12px; word-break: break-all; }
 .segmented { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; flex: none; }
 .segmented button { font-size: 13px; padding: 6px 14px; border: 0; background: transparent; color: var(--text-dim); cursor: pointer; }
 .segmented button + button { border-left: 1px solid var(--border); }

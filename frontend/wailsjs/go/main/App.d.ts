@@ -48,4 +48,6 @@ export function StartScan(arg1:model.ScanRequest):Promise<string>;
 
 export function StopScan():Promise<void>;
 
+export function TestAIConnection(arg1:model.AISettings):Promise<string>;
+
 export function UpdateAssetMeta(arg1:string,arg2:number,arg3:string,arg4:model.AssetMeta):Promise<void>;

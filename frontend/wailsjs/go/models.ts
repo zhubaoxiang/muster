@@ -2,9 +2,13 @@ export namespace model {
 	
 	export class AISettings {
 	    enableLLM: boolean;
+	    protocol: string;
 	    endpoint: string;
 	    model: string;
 	    apiKey: string;
+	    contextWindow: number;
+	    maxTokens: number;
+	    temperature: number;
 	    timeoutS: number;
 	
 	    static createFrom(source: any = {}) {
@@ -14,9 +18,13 @@ export namespace model {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.enableLLM = source["enableLLM"];
+	        this.protocol = source["protocol"];
 	        this.endpoint = source["endpoint"];
 	        this.model = source["model"];
 	        this.apiKey = source["apiKey"];
+	        this.contextWindow = source["contextWindow"];
+	        this.maxTokens = source["maxTokens"];
+	        this.temperature = source["temperature"];
 	        this.timeoutS = source["timeoutS"];
 	    }
 	}

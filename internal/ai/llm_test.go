@@ -69,6 +69,89 @@ func TestLLMAnalyzeBatchHTTP(t *testing.T) {
 	}
 }
 
+func TestLLMProtocolsAndTokenOptions(t *testing.T) {
+	cases := []struct {
+		protocol string
+		path     string
+		wantKey  string
+		resp     string
+	}{
+		{"openai", "/v1/chat/completions", "max_tokens", `{"choices":[{"message":{"content":"OK"}}]}`},
+		{"ollama", "/api/chat", "num_predict", `{"message":{"content":"OK"}}`},
+		{"anthropic", "/v1/messages", "max_tokens", `{"content":[{"text":"OK"}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.protocol, func(t *testing.T) {
+			var gotPath, gotAuth, gotVersion string
+			var gotBody map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				gotAuth = r.Header.Get("Authorization")
+				gotVersion = r.Header.Get("anthropic-version")
+				_ = json.NewDecoder(r.Body).Decode(&gotBody)
+				_, _ = w.Write([]byte(tc.resp))
+			}))
+			defer srv.Close()
+
+			c := NewLLMClient(model.AISettings{
+				Protocol: tc.protocol, Endpoint: srv.URL + "/v1", Model: "test-model",
+				APIKey: "sk-test", ContextWindow: 8192, MaxTokens: 1024, Temperature: 0.2, TimeoutS: 5,
+			})
+			reply, err := c.Chat(context.Background(), "sys", "ping")
+			if err != nil || reply != "OK" {
+				t.Fatalf("Chat = %q, %v", reply, err)
+			}
+			if gotPath != tc.path {
+				t.Fatalf("path = %s, want %s", gotPath, tc.path)
+			}
+			if tc.protocol == "anthropic" {
+				if gotAuth != "" || gotVersion != "2023-06-01" || gotBody["system"] != "sys" {
+					t.Fatalf("anthropic 请求头/体异常: auth=%q ver=%q body=%v", gotAuth, gotVersion, gotBody)
+				}
+			} else if gotAuth != "Bearer sk-test" {
+				t.Fatalf("auth = %q", gotAuth)
+			}
+			if tc.protocol == "ollama" {
+				opts, ok := gotBody["options"].(map[string]any)
+				if !ok || opts["num_ctx"] != float64(8192) || opts["num_predict"] != float64(1024) || opts["temperature"] != 0.2 {
+					t.Fatalf("ollama options = %v", gotBody["options"])
+				}
+			} else if gotBody["max_tokens"] != float64(1024) || gotBody["temperature"] != 0.2 {
+				t.Fatalf("token/temperature 参数异常: %v", gotBody)
+			}
+		})
+	}
+}
+
+func TestLLMContextBudgetTruncation(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"[]"}}]}`))
+	}))
+	defer srv.Close()
+
+	// 上下文 2048、输出 1024 → 输入预算约 2048 字符
+	c := NewLLMClient(model.AISettings{
+		Protocol: "openai", Endpoint: srv.URL, Model: "m", ContextWindow: 2048, MaxTokens: 1024, TimeoutS: 5,
+	})
+	inputs := make([]ProbeInput, 60)
+	for i := range inputs {
+		inputs[i] = ProbeInput{URL: "http://127.0.0.1:8080", BodySniff: strings.Repeat("x", 200)}
+	}
+	if _, err := c.AnalyzeBatch(context.Background(), inputs); err != nil {
+		t.Fatal(err)
+	}
+	msgs := gotBody["messages"].([]any)
+	prompt := msgs[1].(map[string]any)["content"].(string)
+	if len([]rune(prompt)) > c.inputBudget() {
+		t.Fatalf("prompt 超出上下文预算: %d > %d", len([]rune(prompt)), c.inputBudget())
+	}
+	if gotBody["max_tokens"] != float64(1024) {
+		t.Fatalf("max_tokens = %v", gotBody["max_tokens"])
+	}
+}
+
 type memRuleStore struct {
 	rules []model.LearnedRule
 }

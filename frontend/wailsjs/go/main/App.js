@@ -94,6 +94,10 @@ export function StopScan() {
   return window['go']['main']['App']['StopScan']();
 }
 
+export function TestAIConnection(arg1) {
+  return window['go']['main']['App']['TestAIConnection'](arg1);
+}
+
 export function UpdateAssetMeta(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['UpdateAssetMeta'](arg1, arg2, arg3, arg4);
 }

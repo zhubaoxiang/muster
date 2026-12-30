@@ -143,9 +143,13 @@ export interface Settings {
 
 export interface AISettings {
   enableLLM: boolean
+  protocol: 'openai' | 'ollama' | 'anthropic'
   endpoint: string
   model: string
   apiKey: string
+  contextWindow: number
+  maxTokens: number
+  temperature: number
   timeoutS: number
 }
 

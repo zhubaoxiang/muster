@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"muster/internal/agent"
+	"muster/internal/ai"
 	"muster/internal/guard"
 	"muster/internal/model"
 )
@@ -112,8 +113,9 @@ func (a *App) AnalyzeAsset(host string, port int, scheme string) (model.AgentRep
 	if err != nil {
 		return model.AgentReport{}, err
 	}
-	if !settings.AI.EnableLLM {
-		return model.AgentReport{}, fmt.Errorf("AI 分析未启用，请在设置中开启 LLM 分析并配置本地 Ollama 或兼容 API")
+	llm := ai.NewLLMClient(settings.AI)
+	if !llm.Enabled() {
+		return model.AgentReport{}, fmt.Errorf("模型未配置完整，请在设置中填写服务地址与模型名")
 	}
 	if host == "" || port < 1 || port > 65535 {
 		return model.AgentReport{}, fmt.Errorf("资产定位参数不合法")
@@ -167,4 +169,27 @@ func (a *App) DeleteLearnedRule(id int64) error {
 		return err
 	}
 	return st.DeleteLearnedRule(id)
+}
+
+// TestAIConnection 用传入的模型配置发一次最小请求，验证协议/地址/密钥/模型是否可用。
+// 接收前端草稿配置，用户无需先保存即可测试。
+func (a *App) TestAIConnection(cfg model.AISettings) (string, error) {
+	llm := ai.NewLLMClient(cfg)
+	if !llm.Enabled() {
+		return "", fmt.Errorf("请先填写服务地址与模型名")
+	}
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := cfg.TimeoutS
+	if timeout < 3 || timeout > 120 {
+		timeout = 30
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+	if _, err := llm.Chat(ctx, "只回复 OK", "ping"); err != nil {
+		return "", fmt.Errorf("连接失败: %w", err)
+	}
+	return fmt.Sprintf("连接成功 · %s · %s", llm.Protocol(), llm.ModelName()), nil
 }

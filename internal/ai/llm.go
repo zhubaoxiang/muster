@@ -13,13 +13,17 @@ import (
 	"muster/internal/model"
 )
 
-// LLMClient OpenAI 兼容协议客户端。默认连本机 Ollama（/v1/chat/completions），
-// 也可填云 API 的 base URL + key。所有调用都受 ctx 与超时约束，失败静默降级回规则。
+// LLMClient 支持 OpenAI 兼容 / Ollama 原生 / Anthropic Messages 三种协议。
+// 默认连本机 Ollama 的 OpenAI 兼容端点，所有调用受 ctx 与超时约束，失败静默降级回规则。
 type LLMClient struct {
-	endpoint string
-	model    string
-	apiKey   string
-	client   *http.Client
+	protocol      string
+	endpoint      string
+	model         string
+	apiKey        string
+	contextWindow int
+	maxTokens     int
+	temperature   float64
+	client        *http.Client
 }
 
 // LLMResult 一条灰色目标的 LLM 识别结论。
@@ -36,12 +40,63 @@ func NewLLMClient(cfg model.AISettings) *LLMClient {
 	if timeout < 3 || timeout > 120 {
 		timeout = 30
 	}
-	return &LLMClient{
-		endpoint: strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/"),
-		model:    strings.TrimSpace(cfg.Model),
-		apiKey:   strings.TrimSpace(cfg.APIKey),
-		client:   &http.Client{Timeout: time.Duration(timeout) * time.Second},
+	protocol := strings.ToLower(strings.TrimSpace(cfg.Protocol))
+	if protocol != "ollama" && protocol != "anthropic" {
+		protocol = "openai"
 	}
+	endpoint := strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
+	if protocol == "ollama" {
+		endpoint = strings.TrimSuffix(endpoint, "/v1")
+	} else if endpoint != "" && !strings.HasSuffix(endpoint, "/v1") {
+		endpoint += "/v1"
+	}
+	ctxWin := cfg.ContextWindow
+	if ctxWin < 1024 || ctxWin > 1048576 {
+		ctxWin = 32768
+	}
+	maxTokens := cfg.MaxTokens
+	if maxTokens < 128 || maxTokens > 32768 {
+		maxTokens = 2048
+	}
+	if maxTokens >= ctxWin {
+		maxTokens = ctxWin / 2
+	}
+	temperature := cfg.Temperature
+	if temperature < 0 || temperature > 1 {
+		temperature = 0.1
+	}
+	return &LLMClient{
+		protocol:      protocol,
+		endpoint:      endpoint,
+		model:         strings.TrimSpace(cfg.Model),
+		apiKey:        strings.TrimSpace(cfg.APIKey),
+		contextWindow: ctxWin,
+		maxTokens:     maxTokens,
+		temperature:   temperature,
+		client:        &http.Client{Timeout: time.Duration(timeout) * time.Second},
+	}
+}
+
+// Protocol 返回当前使用的协议名。
+func (c *LLMClient) Protocol() string {
+	if c == nil {
+		return ""
+	}
+	return c.protocol
+}
+
+// inputBudget 按「上下文窗口 - 最大输出」估算输入字符预算，避免超长 prompt 触发上下文溢出。
+// 按每 token ≈ 2 字符保守估算，并设上限防止极端配置打爆内存。
+func (c *LLMClient) inputBudget() int {
+	avail := c.contextWindow - c.maxTokens
+	if avail < 512 {
+		avail = 512
+	}
+	chars := avail * 2
+	if chars > 400000 {
+		chars = 400000
+	}
+	return chars
 }
 
 func (c *LLMClient) Enabled() bool {
@@ -56,32 +111,71 @@ func (c *LLMClient) ModelName() string {
 	return c.model
 }
 
-// Chat 调一次 chat/completions，返回纯文本回复。供 Agent 决策与结构化研判复用。
+// Chat 按所选协议发一次对话请求，返回纯文本回复。供 Agent 决策与结构化研判复用。
 func (c *LLMClient) Chat(ctx context.Context, system, user string) (string, error) {
 	if !c.Enabled() {
-		return "", fmt.Errorf("LLM 未配置")
+		return "", fmt.Errorf("LLM 未配置，请检查服务地址与模型名")
 	}
-	body := map[string]any{
-		"model": c.model,
-		"messages": []map[string]string{
-			{"role": "system", "content": system},
-			{"role": "user", "content": user},
-		},
-		"temperature": 0.1,
-		"stream":      false,
+	user = truncateRunes(user, c.inputBudget())
+	var url string
+	var body map[string]any
+	headers := map[string]string{"Content-Type": "application/json"}
+	messages := []map[string]string{
+		{"role": "system", "content": system},
+		{"role": "user", "content": user},
+	}
+	switch c.protocol {
+	case "ollama":
+		url = c.endpoint + "/api/chat"
+		body = map[string]any{
+			"model":    c.model,
+			"messages": messages,
+			"stream":   false,
+			"options": map[string]any{
+				"num_ctx":     c.contextWindow,
+				"num_predict": c.maxTokens,
+				"temperature": c.temperature,
+			},
+		}
+		if c.apiKey != "" {
+			headers["Authorization"] = "Bearer " + c.apiKey
+		}
+	case "anthropic":
+		url = c.endpoint + "/messages"
+		body = map[string]any{
+			"model":       c.model,
+			"max_tokens":  c.maxTokens,
+			"temperature": c.temperature,
+			"system":      system,
+			"messages":    []map[string]string{{"role": "user", "content": user}},
+		}
+		if c.apiKey != "" {
+			headers["x-api-key"] = c.apiKey
+		}
+		headers["anthropic-version"] = "2023-06-01"
+	default: // openai 兼容
+		url = c.endpoint + "/chat/completions"
+		body = map[string]any{
+			"model":       c.model,
+			"messages":    messages,
+			"max_tokens":  c.maxTokens,
+			"temperature": c.temperature,
+			"stream":      false,
+		}
+		if c.apiKey != "" {
+			headers["Authorization"] = "Bearer " + c.apiKey
+		}
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return "", err
 	}
-	url := c.endpoint + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -101,14 +195,33 @@ func (c *LLMClient) Chat(ctx context.Context, system, user string) (string, erro
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return "", fmt.Errorf("解析 LLM 响应失败: %w", err)
 	}
-	if len(out.Choices) == 0 {
-		return "", fmt.Errorf("LLM 响应无 choices")
+	switch c.protocol {
+	case "ollama":
+		if out.Message.Content == "" {
+			return "", fmt.Errorf("LLM 响应无 message.content")
+		}
+		return out.Message.Content, nil
+	case "anthropic":
+		if len(out.Content) == 0 {
+			return "", fmt.Errorf("LLM 响应无 content")
+		}
+		return out.Content[0].Text, nil
+	default:
+		if len(out.Choices) == 0 {
+			return "", fmt.Errorf("LLM 响应无 choices")
+		}
+		return out.Choices[0].Message.Content, nil
 	}
-	return out.Choices[0].Message.Content, nil
 }
 
 const fingerprintSystem = `你是资产指纹识别助手。根据 HTTP 响应特征识别服务、组件或设备类型。
@@ -146,11 +259,23 @@ func (c *LLMClient) AnalyzeBatch(ctx context.Context, inputs []ProbeInput) ([]LL
 		}
 		sb.WriteString("\n")
 	}
-	reply, err := c.Chat(ctx, fingerprintSystem, sb.String())
+	reply, err := c.Chat(ctx, fingerprintSystem, truncateRunes(sb.String(), c.inputBudget()))
 	if err != nil {
 		return nil, err
 	}
 	return parseFingerprintReply(reply, inputs), nil
+}
+
+// truncateRunes 按字符数截断，避免切坏 UTF-8 多字节字符。
+func truncateRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }
 
 func parseFingerprintReply(reply string, inputs []ProbeInput) []LLMResult {

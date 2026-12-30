@@ -143,11 +143,15 @@ type Settings struct {
 
 // AISettings LLM 分析配置。默认指向本机 Ollama，资产数据不出本机。
 type AISettings struct {
-	EnableLLM bool   `json:"enableLLM"` // 开启 LLM 兜底打标与深度研判
-	Endpoint  string `json:"endpoint"`  // OpenAI 兼容 base URL，如 http://127.0.0.1:11434/v1
-	Model     string `json:"model"`     // 模型名，如 qwen2.5:7b
-	APIKey    string `json:"apiKey"`    // 云 API 可选密钥；本地 Ollama 留空
-	TimeoutS  int    `json:"timeoutS"`  // 单次请求超时（秒），范围 3-120
+	EnableLLM     bool    `json:"enableLLM"`     // 固定启用（保留字段兼容历史配置）
+	Protocol      string  `json:"protocol"`      // 协议：openai / ollama / anthropic
+	Endpoint      string  `json:"endpoint"`      // 服务地址，如 http://127.0.0.1:11434/v1
+	Model         string  `json:"model"`         // 模型名，如 qwen2.5:7b
+	APIKey        string  `json:"apiKey"`        // 云 API 密钥；本地 Ollama 留空
+	ContextWindow int     `json:"contextWindow"` // 上下文窗口（token），用于输入预算裁剪
+	MaxTokens     int     `json:"maxTokens"`     // 最大输出 token
+	Temperature   float64 `json:"temperature"`   // 采样温度 0-1，默认 0.1
+	TimeoutS      int     `json:"timeoutS"`      // 单次请求超时（秒），范围 3-120
 }
 
 // LearnedRule LLM 识别结论沉淀成的规则，下次同类特征直接走规则零成本命中。

@@ -600,10 +600,14 @@ func (s *Store) GetSettings() (model.Settings, error) {
 
 func defaultAISettings() model.AISettings {
 	return model.AISettings{
-		EnableLLM: false,
-		Endpoint:  "http://127.0.0.1:11434/v1",
-		Model:     "qwen2.5:7b",
-		TimeoutS:  30,
+		EnableLLM:     true,
+		Protocol:      "openai",
+		Endpoint:      "http://127.0.0.1:11434/v1",
+		Model:         "qwen2.5:7b",
+		ContextWindow: 32768,
+		MaxTokens:     2048,
+		Temperature:   0.1,
+		TimeoutS:      30,
 	}
 }
 
@@ -649,12 +653,28 @@ func normalizeSettings(s *model.Settings) {
 }
 
 func normalizeAISettings(a *model.AISettings) {
-	if strings.TrimSpace(a.Endpoint) == "" {
-		a.Endpoint = "http://127.0.0.1:11434/v1"
+	// AI 是本产品的核心能力，默认固定启用；保留字段兼容历史配置
+	a.EnableLLM = true
+	switch strings.ToLower(strings.TrimSpace(a.Protocol)) {
+	case "ollama":
+		a.Protocol = "ollama"
+	case "anthropic":
+		a.Protocol = "anthropic"
+	default:
+		a.Protocol = "openai"
 	}
 	a.Endpoint = strings.TrimRight(strings.TrimSpace(a.Endpoint), "/")
-	// 允许填 http://127.0.0.1:11434 或 .../v1，统一补齐 /v1 兼容 OpenAI 协议
-	if !strings.HasSuffix(a.Endpoint, "/v1") {
+	if a.Endpoint == "" {
+		if a.Protocol == "ollama" {
+			a.Endpoint = "http://127.0.0.1:11434"
+		} else {
+			a.Endpoint = "http://127.0.0.1:11434/v1"
+		}
+	}
+	// 按协议归一化路径前缀：OpenAI/Anthropic 走 /v1，Ollama 原生走 /api
+	if a.Protocol == "ollama" {
+		a.Endpoint = strings.TrimSuffix(a.Endpoint, "/v1")
+	} else if !strings.HasSuffix(a.Endpoint, "/v1") {
 		a.Endpoint += "/v1"
 	}
 	if strings.TrimSpace(a.Model) == "" {
@@ -662,6 +682,18 @@ func normalizeAISettings(a *model.AISettings) {
 	}
 	a.Model = strings.TrimSpace(a.Model)
 	a.APIKey = strings.TrimSpace(a.APIKey)
+	if a.ContextWindow < 1024 || a.ContextWindow > 1048576 {
+		a.ContextWindow = 32768
+	}
+	if a.MaxTokens < 128 || a.MaxTokens > 32768 {
+		a.MaxTokens = 2048
+	}
+	if a.MaxTokens >= a.ContextWindow {
+		a.MaxTokens = a.ContextWindow / 2
+	}
+	if a.Temperature < 0 || a.Temperature > 1 {
+		a.Temperature = 0.1
+	}
 	if a.TimeoutS < 3 || a.TimeoutS > 120 {
 		a.TimeoutS = 30
 	}

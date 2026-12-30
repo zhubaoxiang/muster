@@ -1,4 +1,4 @@
-import type { AgentReport, Asset, AssetChange, AssetMeta, AssetPage, AssetQuery, BuiltinPorts, CleanupOptions, CleanupResult, DashboardStats, DataInfo, ImportResult, LearnedRule, Progress, RiskFinding, RiskSummary, ScanRequest, ScheduleStatus, Settings, TaskMeta, Theme } from '../types'
+import type { AISettings, AgentReport, Asset, AssetChange, AssetMeta, AssetPage, AssetQuery, BuiltinPorts, CleanupOptions, CleanupResult, DashboardStats, DataInfo, ImportResult, LearnedRule, Progress, RiskFinding, RiskSummary, ScanRequest, ScheduleStatus, Settings, TaskMeta, Theme } from '../types'
 
 // Go 侧 Wails 绑定接口（wails build/dev 时由 wailsjs 自动生成）
 type GoApp = {
@@ -26,6 +26,7 @@ type GoApp = {
   AnalyzeAsset(host: string, port: number, scheme: string): Promise<AgentReport>
   GetLearnedRules(): Promise<LearnedRule[]>
   DeleteLearnedRule(id: number): Promise<void>
+  TestAIConnection(cfg: AISettings): Promise<string>
 }
 
 declare global {
@@ -202,7 +203,10 @@ const mockApp: GoApp = {
       fastPorts: { disabled: [], extra: [] }, deepPorts: { disabled: [], extra: [] },
       closeToTray: true, notifyOnFinish: true, autoStart: false,
       notifyOnChanges: true, scheduleEnabled: false, scheduleIntervalH: 24, scheduleMode: 'fast',
-      ai: { enableLLM: false, endpoint: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', apiKey: '', timeoutS: 30 }
+      ai: {
+        enableLLM: true, protocol: 'openai', endpoint: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b',
+        apiKey: '', contextWindow: 32768, maxTokens: 2048, temperature: 0.1, timeoutS: 30
+      }
     }
   },
   async GetBuiltinPorts(): Promise<BuiltinPorts> {
@@ -284,7 +288,11 @@ const mockApp: GoApp = {
   async GetLearnedRules(): Promise<LearnedRule[]> {
     return []
   },
-  async DeleteLearnedRule(_id: number): Promise<void> {}
+  async DeleteLearnedRule(_id: number): Promise<void> {},
+  async TestAIConnection(cfg: AISettings): Promise<string> {
+    if (!cfg?.endpoint || !cfg?.model) throw new Error('请先填写服务地址与模型名')
+    return `连接成功 · ${cfg.protocol || 'openai'} · ${cfg.model}（演示模式）`
+  }
 }
 
 // mock 演示数据：浏览器模式下也能看到变更记录与任务历史视图
@@ -460,6 +468,10 @@ export const api: GoApp = {
   DeleteLearnedRule(id) {
     const a = nativeApp()
     return a ? a.DeleteLearnedRule(id) : mockApp.DeleteLearnedRule(id)
+  },
+  TestAIConnection(cfg) {
+    const a = nativeApp()
+    return a ? a.TestAIConnection(cfg) : mockApp.TestAIConnection(cfg)
   }
 }
 

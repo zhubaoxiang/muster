@@ -46,12 +46,19 @@ func TestAISettingsDefaultsAndNormalize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.AI.EnableLLM || cfg.AI.Endpoint != "http://127.0.0.1:11434/v1" || cfg.AI.Model != "qwen2.5:7b" {
-		t.Fatalf("AI 默认值异常: %+v", cfg.AI)
+	def := cfg.AI
+	if !def.EnableLLM || def.Protocol != "openai" || def.Endpoint != "http://127.0.0.1:11434/v1" ||
+		def.Model != "qwen2.5:7b" || def.ContextWindow != 32768 || def.MaxTokens != 2048 ||
+		def.Temperature != 0.1 || def.TimeoutS != 30 {
+		t.Fatalf("AI 默认值异常: %+v", def)
 	}
-	cfg.AI.EnableLLM = true
+
+	// 老库里关闭 AI 的设置读取时也应强制启用，并按协议补齐新字段
+	cfg.AI.EnableLLM = false
 	cfg.AI.Endpoint = "http://localhost:11434"
 	cfg.AI.TimeoutS = 999
+	cfg.AI.ContextWindow = 10
+	cfg.AI.MaxTokens = 99999
 	if err := s.SaveSettings(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +66,24 @@ func TestAISettingsDefaultsAndNormalize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.AI.EnableLLM || got.AI.Endpoint != "http://localhost:11434/v1" || got.AI.TimeoutS != 30 {
+	if !got.AI.EnableLLM || got.AI.Endpoint != "http://localhost:11434/v1" || got.AI.TimeoutS != 30 ||
+		got.AI.ContextWindow != 32768 || got.AI.MaxTokens != 2048 {
 		t.Fatalf("AI 设置归一化异常: %+v", got.AI)
+	}
+
+	// Ollama 原生协议不应补 /v1
+	got.AI.Protocol = "ollama"
+	got.AI.Endpoint = "http://127.0.0.1:11434/v1"
+	got.AI.ContextWindow = 8192
+	got.AI.MaxTokens = 1024
+	got.AI.Temperature = 0
+	if err := s.SaveSettings(got); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetSettings()
+	if got.AI.Protocol != "ollama" || got.AI.Endpoint != "http://127.0.0.1:11434" ||
+		got.AI.ContextWindow != 8192 || got.AI.MaxTokens != 1024 || got.AI.Temperature != 0 {
+		t.Fatalf("Ollama 协议归一化异常: %+v", got.AI)
 	}
 }
 
