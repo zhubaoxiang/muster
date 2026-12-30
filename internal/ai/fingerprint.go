@@ -1,10 +1,14 @@
 // Package ai 三档分析器：规则指纹（档1）→ 本地 Ollama（档2）→ 云 API（档3）。
-// 档 1 是内置兜底，毫秒级、零成本；档 2/3 首期留接口。
+// 档 1 内置兜底，毫秒级零成本；档 2 把规则零命中的灰色目标批量送 LLM 并把结论沉淀回规则库。
 package ai
 
 import (
+	"context"
 	"regexp"
 	"strings"
+	"sync"
+
+	"muster/internal/model"
 )
 
 // ProbeInput 交给分析器的一次探测结果（归一化后的最小集合）
@@ -113,22 +117,149 @@ func ExtractTitle(body string) string {
 	return strings.TrimSpace(m[1])
 }
 
-// ---------- 档 2/3：LLM 兜底（首期留接口） ----------
+// ---------- 档 2/3：LLM 兜底 + 规则沉淀 ----------
 
-// TieredAnalyzer 组合分析器：规则先跑，规则无命中且开启了 LLM 档，
-// 把灰色 banner 批量丢给 LLM 打标（二期实现 Ollama/云 API 客户端）。
-type TieredAnalyzer struct {
-	Rules     *RuleAnalyzer
-	EnableLLM bool
+// RuleStore 沉淀规则持久化接口（由 store.Store 实现，避免 ai 反向依赖 store）。
+type RuleStore interface {
+	ListLearnedRules() ([]model.LearnedRule, error)
+	UpsertLearnedRules([]model.LearnedRule) error
 }
 
+// TieredAnalyzer 组合分析器：规则（内置 + 沉淀）先跑，零命中且开启 LLM 档时
+// 把灰色目标入队，扫描结束后批量送 LLM，识别结论沉淀回规则库。
+type TieredAnalyzer struct {
+	Rules     *RuleAnalyzer
+	LLM       *LLMClient
+	EnableLLM bool
+	store     RuleStore
+	learned   []model.LearnedRule
+	mu        sync.Mutex
+	pending   []ProbeInput
+	seenURL   map[string]bool
+}
+
+const maxPending = 512
+
+// NewTieredAnalyzer 构造不带 LLM 的规则分析器（兼容既有调用与测试）。
 func NewTieredAnalyzer(enableLLM bool) *TieredAnalyzer {
-	return &TieredAnalyzer{Rules: NewRuleAnalyzer(), EnableLLM: enableLLM}
+	return NewTieredAnalyzerWithConfig(model.AISettings{EnableLLM: enableLLM}, nil)
+}
+
+// NewTieredAnalyzerWithConfig 按设置构造分析器，并加载已沉淀的规则。
+func NewTieredAnalyzerWithConfig(cfg model.AISettings, rs RuleStore) *TieredAnalyzer {
+	t := &TieredAnalyzer{
+		Rules:     NewRuleAnalyzer(),
+		EnableLLM: cfg.EnableLLM,
+		store:     rs,
+		seenURL:   map[string]bool{},
+	}
+	if cfg.EnableLLM {
+		t.LLM = NewLLMClient(cfg)
+	}
+	if rs != nil {
+		if rules, err := rs.ListLearnedRules(); err == nil {
+			t.learned = rules
+		}
+	}
+	return t
 }
 
 func (t *TieredAnalyzer) Analyze(in ProbeInput) []string {
 	tags := t.Rules.Analyze(in)
-	// TODO 二期：规则零命中时入 LLM 批量队列（batch=32），
-	// 本地 Ollama 优先，未配置则走云 API，结果回写规则库做沉淀。
+	// 沉淀规则复用：命中即零成本打标，不再入 LLM 队列
+	for _, r := range t.learned {
+		if matchSignal(r.Signal, in) {
+			tags = appendUnique(tags, r.Label)
+		}
+	}
+	if t.EnableLLM && t.LLM != nil && len(tags) == 0 && in.URL != "" {
+		t.enqueue(in)
+	}
 	return tags
+}
+
+func (t *TieredAnalyzer) enqueue(in ProbeInput) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.seenURL[in.URL] || len(t.pending) >= maxPending {
+		return
+	}
+	t.seenURL[in.URL] = true
+	t.pending = append(t.pending, in)
+}
+
+// PendingCount 当前待 LLM 批量识别的灰色目标数。
+func (t *TieredAnalyzer) PendingCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.pending)
+}
+
+// Flush 批量识别队列中的灰色目标，并把结论沉淀为规则。扫描结束后调用，
+// 不阻塞探测流水线；LLM 不可用或超时返回 error，调用方降级即可。
+func (t *TieredAnalyzer) Flush(ctx context.Context) ([]LLMResult, error) {
+	t.mu.Lock()
+	batch := t.pending
+	t.pending = nil
+	t.seenURL = map[string]bool{}
+	t.mu.Unlock()
+	if len(batch) == 0 || t.LLM == nil {
+		return nil, nil
+	}
+	var all []LLMResult
+	newRules := make([]model.LearnedRule, 0)
+	for start := 0; start < len(batch); start += 32 {
+		end := start + 32
+		if end > len(batch) {
+			end = len(batch)
+		}
+		res, err := t.LLM.AnalyzeBatch(ctx, batch[start:end])
+		if err != nil {
+			return all, err
+		}
+		for _, r := range res {
+			if len(r.Tags) == 0 {
+				continue
+			}
+			all = append(all, r)
+			if r.Signal != "" {
+				for _, tag := range r.Tags {
+					newRules = append(newRules, model.LearnedRule{
+						Signal: r.Signal, Label: tag, Confidence: r.Confidence,
+						Source: "llm",
+					})
+				}
+			}
+		}
+	}
+	if len(newRules) > 0 {
+		// 内存立即生效，下次探测直接命中；持久化失败不影响本次结果
+		t.learned = append(t.learned, newRules...)
+		if t.store != nil {
+			_ = t.store.UpsertLearnedRules(newRules)
+		}
+	}
+	return all, nil
+}
+
+func matchSignal(signal string, in ProbeInput) bool {
+	if signal == "" {
+		return false
+	}
+	s := strings.ToLower(signal)
+	parts := []string{in.Server, in.Title, in.BodySniff}
+	for k, v := range in.Headers {
+		parts = append(parts, k+"="+v, v)
+	}
+	hay := strings.ToLower(strings.Join(parts, " "))
+	return strings.Contains(hay, s)
+}
+
+func appendUnique(tags []string, tag string) []string {
+	for _, t := range tags {
+		if strings.EqualFold(t, tag) {
+			return tags
+		}
+	}
+	return append(tags, tag)
 }

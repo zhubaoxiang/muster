@@ -1,5 +1,51 @@
 export namespace model {
 	
+	export class AISettings {
+	    enableLLM: boolean;
+	    endpoint: string;
+	    model: string;
+	    apiKey: string;
+	    timeoutS: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AISettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enableLLM = source["enableLLM"];
+	        this.endpoint = source["endpoint"];
+	        this.model = source["model"];
+	        this.apiKey = source["apiKey"];
+	        this.timeoutS = source["timeoutS"];
+	    }
+	}
+	export class AgentReport {
+	    target: string;
+	    summary: string;
+	    level: string;
+	    recommendation: string;
+	    evidence: string[];
+	    rounds: number;
+	    model: string;
+	    generatedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AgentReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.target = source["target"];
+	        this.summary = source["summary"];
+	        this.level = source["level"];
+	        this.recommendation = source["recommendation"];
+	        this.evidence = source["evidence"];
+	        this.rounds = source["rounds"];
+	        this.model = source["model"];
+	        this.generatedAt = source["generatedAt"];
+	    }
+	}
 	export class Asset {
 	    id: number;
 	    host: string;
@@ -376,6 +422,30 @@ export namespace model {
 	        this.skipped = source["skipped"];
 	    }
 	}
+	export class LearnedRule {
+	    id: number;
+	    signal: string;
+	    label: string;
+	    confidence: number;
+	    hits: number;
+	    source: string;
+	    createdAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LearnedRule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.signal = source["signal"];
+	        this.label = source["label"];
+	        this.confidence = source["confidence"];
+	        this.hits = source["hits"];
+	        this.source = source["source"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
 	
 	
 	export class PortSelection {
@@ -515,6 +585,7 @@ export namespace model {
 	    scheduleEnabled: boolean;
 	    scheduleIntervalH: number;
 	    scheduleMode: string;
+	    ai: AISettings;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -538,6 +609,7 @@ export namespace model {
 	        this.scheduleEnabled = source["scheduleEnabled"];
 	        this.scheduleIntervalH = source["scheduleIntervalH"];
 	        this.scheduleMode = source["scheduleMode"];
+	        this.ai = this.convertValues(source["ai"], AISettings);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

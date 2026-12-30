@@ -30,7 +30,7 @@ type Engine struct {
 	maxRate  int
 	fastSel  model.PortSelection // 快速模式端口集自定义
 	deepSel  model.PortSelection // 深度模式端口集自定义
-	analyzer ai.Analyzer
+	analyzer *ai.TieredAnalyzer
 	probe    *WebProber
 }
 
@@ -40,20 +40,30 @@ func New(g *guard.Guard, st *store.Store, maxRate int) *Engine {
 
 // NewWithPortSets 在创建引擎时注入端口集自定义（来自设置）。
 func NewWithPortSets(g *guard.Guard, st *store.Store, maxRate int, fastSel, deepSel model.PortSelection) *Engine {
+	return NewWithAI(g, st, maxRate, fastSel, deepSel, model.AISettings{})
+}
+
+// NewWithAI 按设置启用 LLM 兜底打标与规则沉淀，引擎与 WebProber 共享分析器。
+func NewWithAI(g *guard.Guard, st *store.Store, maxRate int, fastSel, deepSel model.PortSelection, aiCfg model.AISettings) *Engine {
 	if maxRate <= 0 {
 		maxRate = 200
 	}
 	if maxRate > 200 {
 		maxRate = 200 // 硬顶，UI 调不过这里
 	}
+	var rs ai.RuleStore
+	if st != nil {
+		rs = st
+	}
+	analyzer := ai.NewTieredAnalyzerWithConfig(aiCfg, rs)
 	return &Engine{
 		guard:    g,
 		store:    st,
 		maxRate:  maxRate,
 		fastSel:  fastSel,
 		deepSel:  deepSel,
-		analyzer: ai.NewTieredAnalyzer(false), // 二期开 LLM 档
-		probe:    NewWebProber(g, maxRate),
+		analyzer: analyzer,
+		probe:    NewWebProberWithAnalyzer(g, maxRate, analyzer),
 	}
 }
 
@@ -288,5 +298,63 @@ func (e *Engine) Run(ctx context.Context, taskID string, req model.ScanRequest, 
 	}
 	wg.Wait()
 	flush()
+	// AI 档2：把规则零命中的灰色目标批量送 LLM，结论回填指纹并沉淀为规则。
+	// 不阻塞探测阶段；LLM 不可用/超时直接降级，仅发一条进度提示。
+	if ctx.Err() == nil && e.analyzer.PendingCount() > 0 {
+		if res, err := e.analyzer.Flush(ctx); err != nil {
+			emit(model.Progress{TaskID: taskID, Stage: "ai-tags", Error: "AI 识别降级: " + err.Error()})
+		} else if len(res) > 0 {
+			byURL := make(map[string]ai.LLMResult, len(res))
+			for _, r := range res {
+				byURL[r.URL] = r
+			}
+			updated := make([]model.Asset, 0, len(byURL))
+			for key, a := range foundAssets {
+				r, ok := byURL[assetURL(a)]
+				if !ok {
+					continue
+				}
+				a.Fingerprint = mergeFingerprint(a.Fingerprint, r.Tags)
+				foundAssets[key] = a
+				updated = append(updated, a)
+			}
+			if len(updated) > 0 {
+				if err := e.store.UpsertAssets(updated); err != nil {
+					emit(model.Progress{TaskID: taskID, Stage: "store-error", Error: err.Error()})
+				} else {
+					emit(model.Progress{TaskID: taskID, Stage: "ai-tags", Found: len(updated),
+						Current: fmt.Sprintf("AI 补充识别 %d 条资产", len(updated))})
+				}
+			}
+		}
+	}
 	emit(model.Progress{TaskID: taskID, Stage: "summary", Found: found})
+}
+
+func assetURL(a model.Asset) string {
+	if a.Scheme == "" || a.Scheme == "tcp" {
+		return ""
+	}
+	return fmt.Sprintf("%s://%s:%d", a.Scheme, a.Host, a.Port)
+}
+
+func mergeFingerprint(old, extra []string) []string {
+	out := append([]string{}, old...)
+	for _, t := range extra {
+		t = strings.TrimSpace(t)
+		if t == "" {
+			continue
+		}
+		dup := false
+		for _, x := range out {
+			if strings.EqualFold(x, t) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, t)
+		}
+	}
+	return out
 }

@@ -137,6 +137,37 @@ export interface Settings {
   scheduleEnabled: boolean
   scheduleIntervalH: number
   scheduleMode: 'fast' | 'deep'
+  // AI 智能分析（本地 Ollama / OpenAI 兼容 API）
+  ai: AISettings
+}
+
+export interface AISettings {
+  enableLLM: boolean
+  endpoint: string
+  model: string
+  apiKey: string
+  timeoutS: number
+}
+
+export interface LearnedRule {
+  id: number
+  signal: string
+  label: string
+  confidence: number
+  hits: number
+  source: string
+  createdAt: string
+}
+
+export interface AgentReport {
+  target: string
+  summary: string
+  level: 'high' | 'medium' | 'low' | 'info'
+  recommendation: string
+  evidence: string[]
+  rounds: number
+  model: string
+  generatedAt: string
 }
 
 export interface NameCount { name: string; count: number }

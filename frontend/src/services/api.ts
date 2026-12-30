@@ -1,4 +1,4 @@
-import type { Asset, AssetChange, AssetMeta, AssetPage, AssetQuery, BuiltinPorts, CleanupOptions, CleanupResult, DashboardStats, DataInfo, ImportResult, Progress, RiskFinding, RiskSummary, ScanRequest, ScheduleStatus, Settings, TaskMeta, Theme } from '../types'
+import type { AgentReport, Asset, AssetChange, AssetMeta, AssetPage, AssetQuery, BuiltinPorts, CleanupOptions, CleanupResult, DashboardStats, DataInfo, ImportResult, LearnedRule, Progress, RiskFinding, RiskSummary, ScanRequest, ScheduleStatus, Settings, TaskMeta, Theme } from '../types'
 
 // Go 侧 Wails 绑定接口（wails build/dev 时由 wailsjs 自动生成）
 type GoApp = {
@@ -23,6 +23,9 @@ type GoApp = {
   GetRiskFindings(): Promise<RiskFinding[]>
   GetRiskSummary(): Promise<RiskSummary>
   GetScheduleStatus(): Promise<ScheduleStatus>
+  AnalyzeAsset(host: string, port: number, scheme: string): Promise<AgentReport>
+  GetLearnedRules(): Promise<LearnedRule[]>
+  DeleteLearnedRule(id: number): Promise<void>
 }
 
 declare global {
@@ -198,7 +201,8 @@ const mockApp: GoApp = {
       defaultMode: 'fast', defaultConcurrency: 50, defaultPorts: '',
       fastPorts: { disabled: [], extra: [] }, deepPorts: { disabled: [], extra: [] },
       closeToTray: true, notifyOnFinish: true, autoStart: false,
-      notifyOnChanges: true, scheduleEnabled: false, scheduleIntervalH: 24, scheduleMode: 'fast'
+      notifyOnChanges: true, scheduleEnabled: false, scheduleIntervalH: 24, scheduleMode: 'fast',
+      ai: { enableLLM: false, endpoint: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', apiKey: '', timeoutS: 30 }
     }
   },
   async GetBuiltinPorts(): Promise<BuiltinPorts> {
@@ -265,7 +269,22 @@ const mockApp: GoApp = {
   },
   async GetScheduleStatus(): Promise<ScheduleStatus> {
     return { enabled: false, intervalH: 24, mode: 'fast', nextRun: '', lastError: '' }
-  }
+  },
+  async AnalyzeAsset(host: string, port: number, scheme: string): Promise<AgentReport> {
+    const a = mockAssets.find(x => x.host === host && x.port === port && x.scheme === scheme)
+    return {
+      target: `${host}:${port}`,
+      summary: a ? `（演示模式）识别为 ${a.server || a.title || '未知服务'}，建议核实暴露范围` : '（演示模式）未找到该资产',
+      level: a?.port === 8080 || a?.port === 9090 ? 'medium' : 'info',
+      recommendation: '演示模式不发起真实补探；启用本地 Ollama 后可在桌面端执行多轮自主研判。',
+      evidence: a ? [`标题：${a.title || '—'}`, `指纹：${(a.fingerprint || []).join(', ') || '—'}`] : [],
+      rounds: 1, model: 'demo', generatedAt: new Date().toISOString()
+    }
+  },
+  async GetLearnedRules(): Promise<LearnedRule[]> {
+    return []
+  },
+  async DeleteLearnedRule(_id: number): Promise<void> {}
 }
 
 // mock 演示数据：浏览器模式下也能看到变更记录与任务历史视图
@@ -429,6 +448,18 @@ export const api: GoApp = {
   GetScheduleStatus() {
     const a = nativeApp()
     return a ? a.GetScheduleStatus() : mockApp.GetScheduleStatus()
+  },
+  AnalyzeAsset(host, port, scheme) {
+    const a = nativeApp()
+    return a ? a.AnalyzeAsset(host, port, scheme) : mockApp.AnalyzeAsset(host, port, scheme)
+  },
+  GetLearnedRules() {
+    const a = nativeApp()
+    return asList(a ? a.GetLearnedRules() : mockApp.GetLearnedRules())
+  },
+  DeleteLearnedRule(id) {
+    const a = nativeApp()
+    return a ? a.DeleteLearnedRule(id) : mockApp.DeleteLearnedRule(id)
   }
 }
 

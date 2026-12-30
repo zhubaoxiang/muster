@@ -195,7 +195,7 @@ func (a *App) StartScan(req model.ScanRequest) (string, error) {
 	a.cancel = cancel
 	a.mu.Unlock()
 
-	eng := engine.NewWithPortSets(g, a.store, settings.MaxRate, settings.FastPorts, settings.DeepPorts)
+	eng := engine.NewWithAI(g, a.store, settings.MaxRate, settings.FastPorts, settings.DeepPorts, settings.AI)
 	go func() {
 		lastFound := 0
 		changesFound := 0

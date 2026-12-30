@@ -195,6 +195,17 @@ func (s *Store) migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_changes_task ON asset_changes(task_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_changes_time ON asset_changes(detected_at)`,
+		// LLM 识别结论沉淀规则：同类 banner 下次直接走规则，零成本复用
+		`CREATE TABLE IF NOT EXISTS ai_rules (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			signal TEXT NOT NULL,
+			label TEXT NOT NULL,
+			confidence REAL NOT NULL DEFAULT 0.8,
+			hits INTEGER NOT NULL DEFAULT 1,
+			source TEXT NOT NULL DEFAULT 'llm',
+			created_at TEXT NOT NULL,
+			UNIQUE(signal, label)
+		)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
@@ -579,9 +590,21 @@ func (s *Store) GetSettings() (model.Settings, error) {
 		if _, ok := present["scheduleMode"]; !ok {
 			out.ScheduleMode = "fast"
 		}
+		if _, ok := present["ai"]; !ok {
+			out.AI = defaultAISettings()
+		}
 	}
 	normalizeSettings(&out)
 	return out, nil
+}
+
+func defaultAISettings() model.AISettings {
+	return model.AISettings{
+		EnableLLM: false,
+		Endpoint:  "http://127.0.0.1:11434/v1",
+		Model:     "qwen2.5:7b",
+		TimeoutS:  30,
+	}
 }
 
 // defaultSettings 新装/老库缺字段时的默认值
@@ -591,6 +614,7 @@ func defaultSettings() model.Settings {
 		DefaultMode: "fast", DefaultConcurrency: 50,
 		CloseToTray: true, NotifyOnFinish: true, NotifyOnChanges: true,
 		ScheduleEnabled: false, ScheduleIntervalH: 24, ScheduleMode: "fast",
+		AI:        defaultAISettings(),
 		FastPorts: model.PortSelection{Disabled: []int{}, Extra: []model.PortInfo{}},
 		DeepPorts: model.PortSelection{Disabled: []int{}, Extra: []model.PortInfo{}},
 	}
@@ -619,8 +643,28 @@ func normalizeSettings(s *model.Settings) {
 	if s.ScheduleMode != "deep" {
 		s.ScheduleMode = "fast"
 	}
+	normalizeAISettings(&s.AI)
 	normalizePortSelection(&s.FastPorts)
 	normalizePortSelection(&s.DeepPorts)
+}
+
+func normalizeAISettings(a *model.AISettings) {
+	if strings.TrimSpace(a.Endpoint) == "" {
+		a.Endpoint = "http://127.0.0.1:11434/v1"
+	}
+	a.Endpoint = strings.TrimRight(strings.TrimSpace(a.Endpoint), "/")
+	// 允许填 http://127.0.0.1:11434 或 .../v1，统一补齐 /v1 兼容 OpenAI 协议
+	if !strings.HasSuffix(a.Endpoint, "/v1") {
+		a.Endpoint += "/v1"
+	}
+	if strings.TrimSpace(a.Model) == "" {
+		a.Model = "qwen2.5:7b"
+	}
+	a.Model = strings.TrimSpace(a.Model)
+	a.APIKey = strings.TrimSpace(a.APIKey)
+	if a.TimeoutS < 3 || a.TimeoutS > 120 {
+		a.TimeoutS = 30
+	}
 }
 
 // normalizePortSelection 过滤非法端口（1-65535）、去重、保证非 nil（JSON 序列化为 []）。

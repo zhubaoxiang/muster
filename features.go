@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"time"
 
+	"muster/internal/agent"
+	"muster/internal/guard"
 	"muster/internal/model"
 )
 
@@ -93,4 +97,74 @@ func (a *App) GetScheduleStatus() (model.ScheduleStatus, error) {
 	s.LastError = a.scheduleErr
 	a.mu.Unlock()
 	return s, nil
+}
+
+// ---- AI 智能体（档2 LLM 兜底 + 自主补探）----
+
+// AnalyzeAsset 对单条资产启动自主补探研判：LLM 在护栏内选择工具、多轮补证，
+// 输出结构化结论。未启用 AI 时直接返回明确提示，不会发起任何网络请求。
+func (a *App) AnalyzeAsset(host string, port int, scheme string) (model.AgentReport, error) {
+	st, err := a.readyStore()
+	if err != nil {
+		return model.AgentReport{}, err
+	}
+	settings, err := st.GetSettings()
+	if err != nil {
+		return model.AgentReport{}, err
+	}
+	if !settings.AI.EnableLLM {
+		return model.AgentReport{}, fmt.Errorf("AI 分析未启用，请在设置中开启 LLM 分析并配置本地 Ollama 或兼容 API")
+	}
+	if host == "" || port < 1 || port > 65535 {
+		return model.AgentReport{}, fmt.Errorf("资产定位参数不合法")
+	}
+	asset, ok, err := st.GetAssetByKey(host, port, scheme)
+	if err != nil {
+		return model.AgentReport{}, err
+	}
+	if !ok {
+		return model.AgentReport{}, fmt.Errorf("未找到资产 %s:%d", host, port)
+	}
+	// 护栏：只放行白名单/私网内的目标，Agent 工具不得越界
+	g, err := guard.New(settings, false)
+	if err != nil {
+		return model.AgentReport{}, err
+	}
+	if err := g.AddTargets([]string{host}); err != nil {
+		return model.AgentReport{}, err
+	}
+	findings, err := st.GetRiskFindings()
+	if err != nil {
+		return model.AgentReport{}, err
+	}
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// 3 轮补探，每轮最多等 TimeoutS，整体给 3 倍超时兜底
+	timeout := settings.AI.TimeoutS * 3
+	if timeout < 15 {
+		timeout = 15
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+	return agent.New(g, st, settings.AI).Run(ctx, asset, findings)
+}
+
+// GetLearnedRules 返回 LLM 结论沉淀的规则库，供设置页展示与误判纠正。
+func (a *App) GetLearnedRules() ([]model.LearnedRule, error) {
+	st, err := a.readyStore()
+	if err != nil {
+		return nil, err
+	}
+	return st.ListLearnedRules()
+}
+
+// DeleteLearnedRule 删除一条沉淀规则。
+func (a *App) DeleteLearnedRule(id int64) error {
+	st, err := a.readyStore()
+	if err != nil {
+		return err
+	}
+	return st.DeleteLearnedRule(id)
 }

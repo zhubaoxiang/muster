@@ -27,10 +27,15 @@ type WebProber struct {
 }
 
 func NewWebProber(g *guard.Guard, concurrency int) *WebProber {
+	return NewWebProberWithAnalyzer(g, concurrency, ai.NewTieredAnalyzer(false))
+}
+
+// NewWebProberWithAnalyzer 注入共享分析器（与引擎共用队列与沉淀规则库）。
+func NewWebProberWithAnalyzer(g *guard.Guard, concurrency int, analyzer ai.Analyzer) *WebProber {
 	return &WebProber{
 		guard:    g,
 		sem:      make(chan struct{}, concurrency),
-		analyzer: ai.NewTieredAnalyzer(false),
+		analyzer: analyzer,
 		client: &http.Client{
 			Timeout: 6 * time.Second,
 			Transport: &http.Transport{

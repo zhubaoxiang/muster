@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, isNativeNow, onProgress } from './services/api'
-import type { Asset, AssetChange, AssetMeta, AssetQuery, BuiltinPorts, DashboardStats, PortInfo, PortSelection, Progress, RiskFinding, RiskSummary, ScheduleStatus, Settings, TaskMeta, Theme } from './types'
+import type { AgentReport, Asset, AssetChange, AssetMeta, AssetQuery, BuiltinPorts, DashboardStats, LearnedRule, PortInfo, PortSelection, Progress, RiskFinding, RiskSummary, ScheduleStatus, Settings, TaskMeta, Theme } from './types'
 import InfoTip from './components/InfoTip.vue'
 import logoLight from './assets/logo.png'
 
@@ -10,7 +10,8 @@ const defaultSettings: Settings = {
   defaultMode: 'fast', defaultConcurrency: 50, defaultPorts: '',
   fastPorts: { disabled: [], extra: [] }, deepPorts: { disabled: [], extra: [] },
   closeToTray: true, notifyOnFinish: true, autoStart: false,
-  notifyOnChanges: true, scheduleEnabled: false, scheduleIntervalH: 24, scheduleMode: 'fast'
+  notifyOnChanges: true, scheduleEnabled: false, scheduleIntervalH: 24, scheduleMode: 'fast',
+  ai: { enableLLM: false, endpoint: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', apiKey: '', timeoutS: 30 }
 }
 const settings = ref<Settings>({ ...defaultSettings })
 const showSettings = ref(true)
@@ -48,6 +49,10 @@ const dataNote = ref('')
 const dataBusy = ref('')
 const cleanupDays = ref(30)
 const cleanupOffline = ref(true)
+const learnedRules = ref<LearnedRule[]>([])
+const agentReport = ref<AgentReport | null>(null)
+const agentBusy = ref('')
+const agentError = ref('')
 
 // 把设置里的扫描默认值填进表单（启动时与保存设置后调用）
 function applySettingsDefaults(s: Settings) {
@@ -76,6 +81,7 @@ async function openSettingsModal() {
   Object.assign(draft, settings.value)
   draft.fastPorts = { disabled: [...(settings.value.fastPorts?.disabled ?? [])], extra: [...(settings.value.fastPorts?.extra ?? [])] }
   draft.deepPorts = { disabled: [...(settings.value.deepPorts?.disabled ?? [])], extra: [...(settings.value.deepPorts?.extra ?? [])] }
+  draft.ai = { ...defaultSettings.ai, ...(settings.value.ai ?? {}) }
   settingsError.value = ''
   dataNote.value = ''
   showSettingsModal.value = true
@@ -85,6 +91,46 @@ async function openSettingsModal() {
   portSearch.value = ''
   loadDataInfo()
   loadBuiltinPorts()
+  loadLearnedRules()
+}
+
+async function loadLearnedRules() {
+  try {
+    learnedRules.value = await api.GetLearnedRules()
+  } catch (e) {
+    learnedRules.value = []
+  }
+}
+
+async function removeLearnedRule(id: number) {
+  try {
+    await api.DeleteLearnedRule(id)
+    await loadLearnedRules()
+  } catch (e: any) {
+    settingsError.value = `删除规则失败: ${e?.message ?? e}`
+  }
+}
+
+function agentKey(a: Asset): string {
+  return `${a.host}:${a.port}:${a.scheme}`
+}
+
+function levelLabel(l: string): string {
+  return l === 'high' ? '高危' : l === 'medium' ? '中危' : l === 'low' ? '低危' : '提示'
+}
+
+async function runAgentAnalyze(a: Asset) {
+  const key = agentKey(a)
+  agentBusy.value = key
+  agentError.value = ''
+  agentReport.value = null
+  try {
+    agentReport.value = await api.AnalyzeAsset(a.host, a.port, a.scheme)
+  } catch (e: any) {
+    agentError.value = e?.message ?? String(e)
+  } finally {
+    agentBusy.value = ''
+  }
 }
 
 async function saveSettingsModal() {
@@ -96,6 +142,13 @@ async function saveSettingsModal() {
   next.theme = next.theme === 'dark' ? 'dark' : 'light'
   next.scheduleIntervalH = Math.min(720, Math.max(1, Number(next.scheduleIntervalH) || 24))
   next.scheduleMode = next.scheduleMode === 'deep' ? 'deep' : 'fast'
+  next.ai = {
+    enableLLM: !!next.ai?.enableLLM,
+    endpoint: String(next.ai?.endpoint || defaultSettings.ai.endpoint).trim(),
+    model: String(next.ai?.model || defaultSettings.ai.model).trim(),
+    apiKey: String(next.ai?.apiKey || '').trim(),
+    timeoutS: Math.min(120, Math.max(3, Number(next.ai?.timeoutS) || 30))
+  }
   savingSettings.value = true
   try {
     await api.SaveSettings(next)
@@ -1192,6 +1245,9 @@ function pct(): number {
               <tr v-for="a in assets" :key="a.id" :class="{ 'risk-high': a.riskLevel === 'high' }">
                 <td class="mono">
                   {{ a.host }}:{{ a.port }}
+                  <button class="agent-btn" :disabled="agentBusy === agentKey(a)"
+                    :title="agentBusy === agentKey(a) ? 'AI 正在补探研判…' : 'AI 深度研判（自主补探）'"
+                    @click="runAgentAnalyze(a)">{{ agentBusy === agentKey(a) ? '…' : '✦' }}</button>
                   <span v-if="a.riskLevel" class="risk-dot" :class="a.riskLevel" :title="`风险：${a.riskLevel}`"></span>
                 </td>
                 <td>{{ a.scheme }}</td>
@@ -1415,6 +1471,44 @@ function pct(): number {
             <span v-if="scheduleStatus.lastError" class="warn-text"> · {{ scheduleStatus.lastError }}</span>
           </div>
 
+          <div class="setting-section-title">AI 智能分析
+            <InfoTip align="left" text="规则先跑、零成本；仅规则识别不出的灰色目标批量送 LLM 打标，结论自动沉淀为规则，下次同类特征直接复用。默认连本机 Ollama，资产数据不出内网；深度研判会在护栏内自主决定补探步骤。" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">启用 AI 分析</div>
+            <input type="checkbox" v-model="draft.ai.enableLLM" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">服务地址</div>
+            <input class="setting-input" type="text" v-model.trim="draft.ai.endpoint"
+              placeholder="http://127.0.0.1:11434/v1" spellcheck="false" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">模型</div>
+            <input class="setting-input" type="text" v-model.trim="draft.ai.model"
+              placeholder="qwen2.5:7b" spellcheck="false" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">API 密钥（可选）</div>
+            <input class="setting-input" type="password" v-model.trim="draft.ai.apiKey"
+              placeholder="本地 Ollama 留空" autocomplete="off" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-title">单次超时（秒）</div>
+            <input class="num" type="number" min="3" max="120" v-model.number="draft.ai.timeoutS" />
+          </div>
+          <div class="setting-hint dim" v-if="learnedRules.length">
+            已沉淀 {{ learnedRules.length }} 条识别规则（最近 8 条，点 × 可删除误判）
+          </div>
+          <div v-if="learnedRules.length" class="learned-rules">
+            <div v-for="r in learnedRules.slice(0, 8)" :key="r.id" class="learned-rule">
+              <span class="tag">{{ r.label }}</span>
+              <span class="mono dim learned-signal" :title="r.signal">{{ r.signal }}</span>
+              <span class="dim">×{{ r.hits }}</span>
+              <button class="port-x" title="删除误判规则" @click="removeLearnedRule(r.id)">×</button>
+            </div>
+          </div>
+
           <div class="setting-section-title">数据</div>
           <div class="data-path">
             <span class="mono data-path-text">{{ dataInfo?.path || '读取中…' }}</span>
@@ -1448,6 +1542,46 @@ function pct(): number {
           <button class="btn primary" :disabled="savingSettings" @click="saveSettingsModal">
             {{ savingSettings ? '保存中…' : '保存设置' }}
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- AI 深度研判结果 -->
+    <div v-if="agentReport || agentBusy || agentError" class="modal-mask"
+      @click.self="agentReport = null; agentError = ''">
+      <div class="modal" role="dialog" aria-modal="true" aria-label="AI 深度研判">
+        <div class="modal-head">
+          <h2>AI 深度研判</h2>
+          <button class="icon-btn btn-close" title="关闭" aria-label="关闭"
+            @click="agentReport = null; agentError = ''">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+              stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <line x1="6" y1="6" x2="18" y2="18" />
+              <line x1="18" y1="6" x2="6" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div v-if="agentBusy" class="setting-hint dim">AI 正在护栏内自主补探，请稍候…</div>
+          <div v-if="agentError" class="error">{{ agentError }}</div>
+          <template v-if="agentReport">
+            <div class="agent-head">
+              <span class="mono">{{ agentReport.target }}</span>
+              <span class="risk-badge" :class="agentReport.level">{{ levelLabel(agentReport.level) }}</span>
+              <span class="dim">{{ agentReport.rounds }} 轮 · {{ agentReport.model || 'AI' }}</span>
+            </div>
+            <div class="agent-summary">{{ agentReport.summary }}</div>
+            <div v-if="agentReport.recommendation" class="agent-rec">
+              <b>处置建议：</b>{{ agentReport.recommendation }}
+            </div>
+            <div class="setting-section-title">研判依据</div>
+            <ol class="agent-evidence">
+              <li v-for="(e, i) in agentReport.evidence" :key="i">{{ e }}</li>
+            </ol>
+          </template>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" @click="agentReport = null; agentError = ''">关闭</button>
         </div>
       </div>
     </div>
@@ -1776,4 +1910,17 @@ tr.risk-high { background: var(--danger-bg); }
 /* ---- 设置提示 ---- */
 .setting-hint { font-size: 12px; padding: 4px 0 8px; }
 .warn-text { color: var(--warn); }
+
+/* ---- AI 智能分析 ---- */
+.agent-btn { border: none; background: transparent; color: var(--tag-text); cursor: pointer; padding: 0 3px; font-size: 13px; line-height: 1; border-radius: 4px; }
+.agent-btn:hover:not(:disabled) { background: var(--badge-native-bg); }
+.agent-btn:disabled { opacity: .5; cursor: default; }
+.learned-rules { display: flex; flex-direction: column; gap: 5px; margin: 0 0 10px; }
+.learned-rule { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.learned-signal { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; }
+.agent-summary { font-size: 14px; line-height: 1.6; padding: 10px 12px; background: var(--btn-bg); border-radius: 8px; margin-bottom: 10px; }
+.agent-rec { font-size: 13px; line-height: 1.6; margin-bottom: 10px; }
+.agent-evidence { margin: 0; padding-left: 20px; font-size: 12px; line-height: 1.7; color: var(--text-dim); }
+.agent-evidence li { margin-bottom: 4px; word-break: break-word; }
 </style>

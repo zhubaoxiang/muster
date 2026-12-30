@@ -136,6 +136,41 @@ type Settings struct {
 	ScheduleEnabled   bool   `json:"scheduleEnabled"`   // 定时巡检开关
 	ScheduleIntervalH int    `json:"scheduleIntervalH"` // 巡检周期（小时），范围 1-720
 	ScheduleMode      string `json:"scheduleMode"`      // 巡检模式：fast / deep
+
+	// AI 分析档位（档2：本地 Ollama / OpenAI 兼容 API，默认关闭）
+	AI AISettings `json:"ai"`
+}
+
+// AISettings LLM 分析配置。默认指向本机 Ollama，资产数据不出本机。
+type AISettings struct {
+	EnableLLM bool   `json:"enableLLM"` // 开启 LLM 兜底打标与深度研判
+	Endpoint  string `json:"endpoint"`  // OpenAI 兼容 base URL，如 http://127.0.0.1:11434/v1
+	Model     string `json:"model"`     // 模型名，如 qwen2.5:7b
+	APIKey    string `json:"apiKey"`    // 云 API 可选密钥；本地 Ollama 留空
+	TimeoutS  int    `json:"timeoutS"`  // 单次请求超时（秒），范围 3-120
+}
+
+// LearnedRule LLM 识别结论沉淀成的规则，下次同类特征直接走规则零成本命中。
+type LearnedRule struct {
+	ID         int64   `json:"id"`
+	Signal     string  `json:"signal"`     // 归一化特征（server / title / body 片段）
+	Label      string  `json:"label"`      // 识别出的标签
+	Confidence float64 `json:"confidence"` // 置信度
+	Hits       int     `json:"hits"`       // 命中/复用次数
+	Source     string  `json:"source"`     // llm / manual
+	CreatedAt  string  `json:"createdAt"`
+}
+
+// AgentReport 自主补探 Agent 的结构化研判结论。
+type AgentReport struct {
+	Target         string   `json:"target"`
+	Summary        string   `json:"summary"`        // 一句话结论
+	Level          string   `json:"level"`          // high / medium / low / info
+	Recommendation string   `json:"recommendation"` // 处置建议
+	Evidence       []string `json:"evidence"`       // 研判依据（含工具观测结果）
+	Rounds         int      `json:"rounds"`         // 实际执行的决策轮次
+	Model          string   `json:"model"`
+	GeneratedAt    string   `json:"generatedAt"`
 }
 
 // DashboardStats 可视化大盘的聚合数据，一次查询返回。
