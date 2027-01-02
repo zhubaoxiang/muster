@@ -362,11 +362,16 @@ func cleanLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// trunc 按 rune 截断，避免中文证据被切坏 UTF-8 编码。
 func trunc(s string, n int) string {
-	if len(s) <= n {
+	r := []rune(s)
+	if n <= 0 {
+		return ""
+	}
+	if len(r) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return string(r[:n]) + "…"
 }
 
 func appendUnique(dst []string, extra ...string) []string {

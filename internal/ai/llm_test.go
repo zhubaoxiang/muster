@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"muster/internal/model"
 )
@@ -188,5 +189,15 @@ func TestTieredAnalyzerLearnedRuleReuse(t *testing.T) {
 	}
 	if a.PendingCount() != 0 {
 		t.Fatalf("命中沉淀规则不应再入队")
+	}
+}
+
+func TestTruncTextUTF8Safe(t *testing.T) {
+	got := truncText("  中文资产指纹测试abcdef  ", 6)
+	if got != "中文资产指纹" || !utf8.ValidString(got) {
+		t.Fatalf("中文按 rune 截断异常: %q", got)
+	}
+	if got := truncText("abc", 0); got != "" {
+		t.Fatalf("n=0 应返回空串: %q", got)
 	}
 }

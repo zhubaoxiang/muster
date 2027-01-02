@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"muster/internal/guard"
 	"muster/internal/model"
@@ -88,5 +89,8 @@ func TestHelpers(t *testing.T) {
 	}
 	if got := normalizeLevel("HIGH"); got != "high" {
 		t.Fatalf("normalizeLevel = %q", got)
+	}
+	if got := trunc("中文证据原文abcdef", 4); got != "中文证据…" || !utf8.ValidString(got) {
+		t.Fatalf("trunc 中文按 rune 截断异常: %q", got)
 	}
 }

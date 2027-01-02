@@ -153,7 +153,7 @@ type Settings struct {
 	ScheduleIntervalH int    `json:"scheduleIntervalH"` // 巡检周期（小时），范围 1-720
 	ScheduleMode      string `json:"scheduleMode"`      // 巡检模式：fast / deep
 
-	// AI 分析档位（档2：本地 Ollama / OpenAI 兼容 API，默认关闭）
+	// AI 模型配置（核心能力，默认启用；本地 Ollama / OpenAI 兼容 / Anthropic）
 	AI AISettings `json:"ai"`
 }
 

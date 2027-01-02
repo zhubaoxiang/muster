@@ -15,9 +15,10 @@ func sampleAssets() []model.Asset {
 	return []model.Asset{
 		{ID: 1, Host: "192.168.1.1", Port: 80, Scheme: "http", Status: 200,
 			Title: "路由器, \"登录\"\n页", Server: "nginx", Fingerprint: []string{"Nginx", "A|B"},
-			TaskID: "t1", FirstSeen: ts, LastSeen: ts},
+			TaskID: "t1", FirstSeen: ts, LastSeen: ts,
+			Group: "生产网", Owner: "张三", Importance: "critical", AIScore: 88, Note: "核心设备"},
 		{ID: 2, Host: "10.0.0.5", Port: 22, Scheme: "tcp", Status: 0,
-			Title: "", Server: "", Fingerprint: nil, TaskID: "t2", FirstSeen: ts, LastSeen: ts},
+			Title: "", Server: "", Fingerprint: nil, TaskID: "t2", FirstSeen: ts, LastSeen: ts, AIScore: -1},
 	}
 }
 
@@ -63,6 +64,14 @@ func TestCSV_RoundTrip(t *testing.T) {
 	if rows[2][7] != "" {
 		t.Errorf("空指纹列应为空: %q", rows[2][7])
 	}
+	// 追加列：业务标注与 AI 评分（未评分输出空串）
+	if rows[1][11] != "生产网" || rows[1][12] != "张三" || rows[1][13] != "关键" ||
+		rows[1][14] != "88" || rows[1][15] != "核心设备" {
+		t.Errorf("业务标注/AI 评分列异常: %v", rows[1][11:])
+	}
+	if rows[2][13] != "" || rows[2][14] != "" {
+		t.Errorf("未标注资产的新列应为空: %v", rows[2][11:])
+	}
 }
 
 func TestHTML_ContentAndEscape(t *testing.T) {
@@ -81,6 +90,11 @@ func TestHTML_ContentAndEscape(t *testing.T) {
 	}
 	if strings.Contains(got, `class="empty"`) {
 		t.Error("有资产时不应渲染空态")
+	}
+	for _, want := range []string{"生产网", "张三", "关键", ">88<", "核心设备"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("HTML 缺少业务标注/评分内容 %q", want)
+		}
 	}
 }
 

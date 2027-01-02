@@ -191,7 +191,11 @@ func (a *App) StartScan(req model.ScanRequest) (string, error) {
 	}
 
 	taskID := fmt.Sprintf("t%d", timeNowUnixMilli())
-	ctx, cancel := context.WithCancel(a.ctx)
+	baseCtx := a.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(baseCtx)
 	a.cancel = cancel
 	a.mu.Unlock()
 
@@ -212,7 +216,7 @@ func (a *App) StartScan(req model.ScanRequest) (string, error) {
 		defer func() {
 			if r := recover(); r != nil {
 				msg := fmt.Sprintf("%v", r)
-				runtime.EventsEmit(a.ctx, "scan:progress", model.Progress{
+				runtime.EventsEmit(baseCtx, "scan:progress", model.Progress{
 					TaskID: taskID, Stage: "crashed", Error: msg,
 				})
 				notify(msg)

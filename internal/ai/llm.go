@@ -352,10 +352,15 @@ func fallbackSignal(in ProbeInput) string {
 	return ""
 }
 
+// truncText 按 rune 截断，避免中文等多字节字符被切成半个 UTF-8 序列。
 func truncText(s string, n int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= n {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	return s[:n]
+	return string(r[:n])
 }

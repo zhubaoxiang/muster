@@ -23,8 +23,10 @@ func fmtTime(t time.Time) string {
 }
 
 // csvColumns 导出列顺序（同时被 CSV 与 HTML 表头使用）。
+// 前 11 列保持历史顺序以兼容已有导入脚本，新列追加在末尾。
 var csvColumns = []string{
 	"ID", "主机", "端口", "协议", "状态码", "标题", "服务", "指纹", "首次发现", "最近发现", "任务ID",
+	"分组", "责任人", "重要度", "AI评分", "备注",
 }
 
 // CSV 返回带 UTF-8 BOM 的 CSV 字节，Excel/WPS 直接打开中文不乱码。
@@ -46,6 +48,11 @@ func CSV(assets []model.Asset) []byte {
 			fmtTime(a.FirstSeen),
 			fmtTime(a.LastSeen),
 			a.TaskID,
+			a.Group,
+			a.Owner,
+			importanceText(a.Importance),
+			scoreText(a.AIScore),
+			a.Note,
 		})
 	}
 	w.Flush()
@@ -107,6 +114,11 @@ func HTML(assets []model.Asset) []byte {
 		b.WriteString("<td class=\"dim\">" + html.EscapeString(fmtTime(a.FirstSeen)) + "</td>")
 		b.WriteString("<td class=\"dim\">" + html.EscapeString(fmtTime(a.LastSeen)) + "</td>")
 		b.WriteString("<td class=\"mono dim\">" + html.EscapeString(a.TaskID) + "</td>")
+		b.WriteString("<td>" + html.EscapeString(a.Group) + "</td>")
+		b.WriteString("<td>" + html.EscapeString(a.Owner) + "</td>")
+		b.WriteString("<td>" + html.EscapeString(importanceText(a.Importance)) + "</td>")
+		b.WriteString("<td>" + scoreCell(a.AIScore) + "</td>")
+		b.WriteString("<td>" + html.EscapeString(a.Note) + "</td>")
 		b.WriteString("</tr>")
 	}
 	if len(assets) == 0 {
@@ -131,6 +143,41 @@ func statusCell(a model.Asset) string {
 		cls = "warn"
 	}
 	return `<span class="` + cls + `">` + html.EscapeString(strconv.Itoa(a.Status)) + `</span>`
+}
+
+// importanceText 把重要度枚举转成中文，导出报表更易读。
+func importanceText(v string) string {
+	switch v {
+	case "critical":
+		return "关键"
+	case "high":
+		return "高"
+	case "medium":
+		return "中"
+	case "low":
+		return "低"
+	default:
+		return ""
+	}
+}
+
+// scoreText 未评分（-1）导出为空，避免把占位值当成真实分数。
+func scoreText(score int) string {
+	if score < 0 {
+		return ""
+	}
+	return strconv.Itoa(score)
+}
+
+func scoreCell(score int) string {
+	if score < 0 {
+		return `<span class="dim">—</span>`
+	}
+	cls := "ok"
+	if score >= 60 {
+		cls = "warn"
+	}
+	return `<span class="` + cls + `">` + strconv.Itoa(score) + `</span>`
 }
 
 func fingerprintCell(fp []string) string {

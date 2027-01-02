@@ -365,8 +365,12 @@ func (e *Engine) scoreAssets(ctx context.Context, taskID string, foundAssets map
 		scores, err = ai.ScoreBatch(ctx, llm, inputs)
 	}
 	if err != nil || len(scores) == 0 {
+		reason := "AI 未启用或不可用"
+		if err != nil {
+			reason = err.Error()
+		}
 		scores = ai.BuildBaselineResults(inputs, "rule")
-		emit(model.Progress{TaskID: taskID, Stage: "ai-score", Error: "AI 评分降级为规则基线: " + fmt.Sprint(err)})
+		emit(model.Progress{TaskID: taskID, Stage: "ai-score", Error: "AI 评分降级为规则基线: " + reason})
 	}
 	if e.store != nil {
 		if err := e.store.UpsertRiskScores(scores); err != nil {
